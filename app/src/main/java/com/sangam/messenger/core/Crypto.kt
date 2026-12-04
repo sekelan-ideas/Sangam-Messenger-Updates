@@ -476,6 +476,60 @@ class CryptoManager(private val context: Context) {
         return b64e(store.getIdentityKeyPair().publicKey.serialize())
     }
 
+    /** Derive a 256-bit key for WebRTC call_signals via Curve25519 ECDH + HKDFv3 ("SangamCallSignal:<callId>"). */
+    fun deriveCallSignalKey(callId: String, peerIdentityPubB64: String): SecretKey? = runCatching {
+        ensureIdentity()
+        val myPriv = store.getIdentityKeyPair().privateKey
+        val rawPub = b64d(peerIdentityPubB64)
+        val peerPub = if (rawPub.size == 33) Curve.decodePoint(rawPub, 0)
+        else Curve.decodePoint(byteArrayOf(0x05.toByte()) + rawPub, 0)
+        val shared = Curve.calculateAgreement(peerPub, myPriv)
+        val keyBytes = org.whispersystems.libsignal.kdf.HKDFv3().deriveSecrets(
+            shared,
+            "SangamCallSignal:$callId".toByteArray(Charsets.UTF_8),
+            32
+        )
+        SecretKeySpec(keyBytes, "AES")
+    }.getOrNull()
+
+    /**
+     * Encrypt and authenticate a WebRTC call_signals payload (offer, answer, ice, bye)
+     * with AES-256-GCM using AAD = "$callId:$kind". Never returns plaintext.
+     */
+    fun encryptCallSignal(callId: String, kind: String, peerIdentityPubB64: String, plainJson: String): String? = runCatching {
+        val key = deriveCallSignalKey(callId, peerIdentityPubB64) ?: return null
+        val myPubB64 = localIdentityPubB64()
+        val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+        val aad = "$callId:$kind".toByteArray(Charsets.UTF_8)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        cipher.updateAAD(aad)
+        val ct = cipher.doFinal(plainJson.toByteArray(Charsets.UTF_8))
+        "S:$myPubB64:${b64e(iv)}:${b64e(ct)}"
+    }.getOrNull()
+
+    /**
+     * Decrypt and verify an incoming WebRTC call_signals payload with AES-256-GCM + AAD "$callId:$kind".
+     * Strictly rejects anything not prefixed with "S:" or failing authentication (returns null to null).
+     */
+    fun decryptCallSignal(callId: String, kind: String, payload: String): Pair<String?, String?> {
+        if (!payload.startsWith("S:")) return null to null
+        return runCatching {
+            val parts = payload.substring(2).split(":")
+            if (parts.size != 3) return null to null
+            val senderPub = parts[0]
+            val iv = b64d(parts[1])
+            val ct = b64d(parts[2])
+            val key = deriveCallSignalKey(callId, senderPub) ?: return null to null
+            val aad = "$callId:$kind".toByteArray(Charsets.UTF_8)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            cipher.updateAAD(aad)
+            val pt = String(cipher.doFinal(ct), Charsets.UTF_8)
+            pt to senderPub
+        }.getOrDefault(null to null)
+    }
+
     /** Derive a 256-bit E2EE call key using Curve25519 ECDH + HKDFv3 ("SangamCallE2EE:<callId>"). */
     fun deriveCallKey(callId: String, peerIdentityPubB64: String): SecretKey? = runCatching {
         ensureIdentity()

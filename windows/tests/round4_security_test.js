@@ -193,9 +193,55 @@ const { createAppContext } = require("./selftest.js");
   const prodCtx = createAppContext(null, { testMode: false });
   assert.strictEqual(prodCtx.sandbox.window.SangamTestHooks, undefined, "SangamTestHooks must not be exposed in production");
   assert.strictEqual(prodCtx.sandbox.window.SangamTofu, undefined, "SangamTofu must not be exposed in production");
-  console.log("PASS [7/7] Production mode leaves window.SangamTestHooks and window.SangamTofu undefined");
+  console.log("PASS [7/8] Production mode leaves window.SangamTestHooks and window.SangamTofu undefined");
 
-  console.log("\nROUND 4/5 SECURITY & BLOCK/MUTE SUMMARY: 7/7 PASSED");
+  // 8. Encrypted & Authenticated WebRTC call_signals test (AES-256-GCM + AAD callId:kind)
+  const callerCtx = createAppContext();
+  const calleeCtx = createAppContext();
+  const cIdent = await callerCtx.SangamCrypto.ensureLocalSignalIdentity(2);
+  const rIdent = await calleeCtx.SangamCrypto.ensureLocalSignalIdentity(1);
+  const callId = "call-sig-e2ee-001";
+  const sdpOffer = JSON.stringify({
+    type: "offer",
+    sdp: "v=0\r\na=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+  });
+  const iceCand = JSON.stringify({
+    candidate: "candidate:842163049 1 udp 1677729535 203.0.113.10 54321 typ srflx",
+    sdpMid: "0",
+    sdpMLineIndex: 0
+  });
+
+  const encOffer = await callerCtx.SangamCrypto.encryptCallSignal(callId, "offer", rIdent.identity.pub, sdpOffer);
+  const encIce = await callerCtx.SangamCrypto.encryptCallSignal(callId, "ice", rIdent.identity.pub, iceCand);
+
+  assert(encOffer.startsWith("S:"), "Encrypted offer must start with S:");
+  assert(!encOffer.includes("a=fingerprint"), "Encrypted offer payload must NOT contain plaintext 'a=fingerprint'");
+  assert(!encOffer.includes(Buffer.from("a=fingerprint").toString("base64")), "Encrypted offer must NOT contain base64 'a=fingerprint'");
+  assert(!encIce.includes("candidate"), "Encrypted ICE payload must NOT contain plaintext 'candidate'");
+
+  // Valid decryption succeeds with matching callId + kind AAD
+  const decOffer = await calleeCtx.SangamCrypto.decryptCallSignal(callId, "offer", encOffer);
+  const decIce = await calleeCtx.SangamCrypto.decryptCallSignal(callId, "ice", encIce);
+  assert(decOffer && decOffer.plain === sdpOffer, "Valid encrypted SDP offer failed to decrypt");
+  assert(decIce && decIce.plain === iceCand, "Valid encrypted ICE candidate failed to decrypt");
+
+  // Tampering with ciphertext (simulating attacker modifying SDP fingerprint in DB) MUST fail
+  const parts = encOffer.split(":");
+  const ctBuf = Buffer.from(parts[3], "base64");
+  ctBuf[0] ^= 0xff;
+  const tamperedOffer = [parts[0], parts[1], parts[2], ctBuf.toString("base64")].join(":");
+  const decTampered = await calleeCtx.SangamCrypto.decryptCallSignal(callId, "offer", tamperedOffer);
+  assert.strictEqual(decTampered, null, "Tampered call_signals SDP payload MUST be rejected");
+
+  // Replaying offer under wrong kind ("answer") or wrong callId MUST fail AAD verification
+  assert.strictEqual(await calleeCtx.SangamCrypto.decryptCallSignal(callId, "answer", encOffer), null, "Wrong kind AAD MUST be rejected");
+  assert.strictEqual(await calleeCtx.SangamCrypto.decryptCallSignal("other-call", "offer", encOffer), null, "Wrong callId AAD MUST be rejected");
+
+  // Plaintext SDP in call_signals MUST be rejected
+  assert.strictEqual(await calleeCtx.SangamCrypto.decryptCallSignal(callId, "offer", sdpOffer), null, "Plaintext SDP MUST be rejected");
+  console.log("PASS [8/8] call_signals AES-256-GCM + AAD hides SDP/ICE & rejects tampered/wrong-AAD/plaintext signals");
+
+  console.log("\nROUND 4/5/PACK-B SECURITY SUMMARY: 8/8 PASSED");
 })().catch(err => {
   console.error("FAIL:", err);
   process.exit(1);

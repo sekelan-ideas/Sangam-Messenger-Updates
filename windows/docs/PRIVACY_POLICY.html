@@ -61,4 +61,11 @@ Messaging for Android wake-up notifications) or when required by applicable law.
   <li><b>Pre-verification wording (<code>ENCRYPTION_VERIFIED = false</code>):</b> Message, media, and call content use Signal Protocol sessions, sent over TLS.</li>
   <li><b>Post-verification wording (<code>ENCRYPTION_VERIFIED = true</code>, enabled only after real-device acceptance testing passes):</b> End-to-end encrypted: message, media and call content only the people in the chat can read. Profile info (display name, username, status, avatar), group name/description/photo, and communication metadata (who you talk to and timestamps) are visible to Sangam.</li>
 </ul>
+
+<h2>Voice &amp; Video Calls (IP Address &amp; Signaling Disclosure)</h2>
+<ul>
+  <li><b>Peer-to-peer IP disclosure:</b> Voice and video calls use WebRTC peer-to-peer connections, which means the other person in the call can see your IP address (unless your connection is relayed through a TURN server).</li>
+  <li><b>STUN/TURN servers:</b> Configured STUN and TURN servers see your IP address in order to establish or relay the call connection.</li>
+  <li><b>Call signaling metadata:</b> Call records (<code>public.calls</code>) and encrypted signaling rows (<code>public.call_signals</code>) expose metadata (caller, callee, call type, timestamps, signal kind, and payload size) to the Sangam server. Signaling payloads (SDP/ICE) are encrypted with AES-256-GCM before upload and deleted on hangup (abandoned rows are automatically purged after 1 hour).</li>
+</ul>
 </body></html>

@@ -361,3 +361,23 @@ Both Android (`SangamRealtime.kt`) and Windows (`windows/app/app.js`) connect to
    - Idempotently adds `public.messages`, `public.calls`, and `public.call_signals` to `supabase_realtime` (safe to re-run; never errors with `42710`).
 2. Verify with CHECK 7 in `supabase/verify.sql`.
 3. Test 1-to-1 voice and video calls between **Android (`v2.14.7`)** and **Windows (`Fixed-10`)** — media streams peer-to-peer via WebRTC DTLS-SRTP with hardware echo cancellation.
+
+
+---
+
+## Free TURN Server Setup (`turn-credentials` Edge Function)
+
+Direct WebRTC STUN works on most home/Wi-Fi networks for free, but strict college Wi-Fi or symmetric mobile carrier NATs may require a TURN relay. Both options below have generous free tiers:
+
+### Option A: Cloudflare Calls TURN (1 TB/month Free — Recommended)
+1. Sign in to the **Cloudflare Dashboard → Calls → TURN** and create a free TURN App.
+2. Copy your **TURN Key ID** and **API Token**.
+3. In **Supabase Dashboard → Edge Functions → Secrets**, add:
+   - `CLOUDFLARE_TURN_KEY_ID`
+   - `CLOUDFLARE_TURN_API_TOKEN`
+4. Deploy `supabase/functions/turn-credentials/index.ts` (keep JWT verification ON). Both Android and Windows automatically fetch short-lived (1-hour) TURN credentials before starting a call.
+
+### Option B: Metered.ca Open Relay (50 GB/month Free) or Self-Hosted `coturn`
+1. Create a free account at Metered.ca (or run `coturn` with `use-auth-secret`) and copy your TURN URLs and credentials/secret.
+2. In **Supabase Dashboard → Edge Functions → Secrets**, add `TURN_URLS` plus either `TURN_SECRET` (for 1-hour HMAC-SHA1 ephemeral credentials) or `TURN_USERNAME` + `TURN_CREDENTIAL`.
+3. Never hardcode TURN secrets into `app/build.gradle.kts` or `windows/app/config.js` in public repos; use the `turn-credentials` Edge Function instead.

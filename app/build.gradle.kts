@@ -20,8 +20,8 @@ android {
         applicationId = "com.sangam.messenger"
         minSdk = 26
         targetSdk = 34
-        versionCode = 135
-        versionName = "2.14.8"
+        versionCode = 136
+        versionName = "2.14.9"
 
         // Backend connection is injected at build time (CI env / -P properties).
         val supabaseUrl: String = (project.findProperty("SUPABASE_URL") as String?)
@@ -31,6 +31,15 @@ android {
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseKey\"")
         buildConfigField("boolean", "ENCRYPTION_VERIFIED", "false")
+        val turnUrl: String = (project.findProperty("TURN_URL") as String?)
+            ?: System.getenv("TURN_URL") ?: ""
+        val turnUser: String = (project.findProperty("TURN_USERNAME") as String?)
+            ?: System.getenv("TURN_USERNAME") ?: ""
+        val turnCred: String = (project.findProperty("TURN_CREDENTIAL") as String?)
+            ?: System.getenv("TURN_CREDENTIAL") ?: ""
+        buildConfigField("String", "TURN_URL", "\"$turnUrl\"")
+        buildConfigField("String", "TURN_USERNAME", "\"$turnUser\"")
+        buildConfigField("String", "TURN_CREDENTIAL", "\"$turnCred\"")
     }
 
     buildFeatures {

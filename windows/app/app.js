@@ -601,6 +601,63 @@
 
       const callKeyCache = {};
 
+      const callSignalKeyCache = {};
+
+      // Derive a 256-bit key for WebRTC call_signals via X25519 ECDH + HKDFv3 ("SangamCallSignal:" + callId)
+      async function deriveCallSignalKey(callId, peerIdentityPubB64) {
+        if (!callId || !peerIdentityPubB64) return null;
+        const cacheKey = "sig:" + callId + ":" + peerIdentityPubB64;
+        if (callSignalKeyCache[cacheKey]) return callSignalKeyCache[cacheKey];
+        const st = await ensureLocalSignalIdentity();
+        if (!st || !st.identity) return null;
+        const priv32 = b64d(st.identity.priv);
+        const pubRaw = b64d(peerIdentityPubB64);
+        const pub32 = pubRaw.length === 33 ? pubRaw.subarray(1) : pubRaw;
+        const dh = x25519(priv32, pub32);
+        const keyBytes = await hkdfV3(dh, new Uint8Array(32), "SangamCallSignal:" + callId, 32);
+        const aesKey = await crypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+        callSignalKeyCache[cacheKey] = aesKey;
+        return aesKey;
+      }
+
+      // Encrypt & authenticate a WebRTC call_signals payload (offer, answer, ice, bye) with AAD = callId + ":" + kind
+      async function encryptCallSignal(callId, kind, peerIdentityPubB64, plainJsonStr) {
+        const aesKey = await deriveCallSignalKey(callId, peerIdentityPubB64);
+        const st = await ensureLocalSignalIdentity();
+        if (!aesKey || !st || !st.identity || !st.identity.pub) {
+          throw new Error("Missing call signal encryption key");
+        }
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const aad = new TextEncoder().encode(callId + ":" + kind);
+        const pt = new TextEncoder().encode(plainJsonStr);
+        const ct = new Uint8Array(
+          await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad, tagLength: 128 }, aesKey, pt)
+        );
+        return "S:" + st.identity.pub + ":" + b64e(iv) + ":" + b64e(ct);
+      }
+
+      // Decrypt & verify a WebRTC call_signals payload with AAD = callId + ":" + kind.
+      // Strictly rejects plaintext or tampered payloads (returns null).
+      async function decryptCallSignal(callId, kind, payloadStr) {
+        if (!payloadStr || typeof payloadStr !== "string" || !payloadStr.startsWith("S:")) return null;
+        try {
+          const parts = payloadStr.substring(2).split(":");
+          if (parts.length !== 3) return null;
+          const senderPubB64 = parts[0];
+          const iv = b64d(parts[1]);
+          const ct = b64d(parts[2]);
+          const aesKey = await deriveCallSignalKey(callId, senderPubB64);
+          if (!aesKey) return null;
+          const aad = new TextEncoder().encode(callId + ":" + kind);
+          const pt = new Uint8Array(
+            await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aad, tagLength: 128 }, aesKey, ct)
+          );
+          return { plain: new TextDecoder().decode(pt), senderPub: senderPubB64 };
+        } catch (e) {
+          return null;
+        }
+      }
+
       // Derive a 256-bit call frame key using X25519 ECDH between local identity key and peer identity key
       async function deriveCallKey(callId, peerIdentityPubB64) {
         if (!callId || !peerIdentityPubB64) return null;
@@ -1027,6 +1084,9 @@
         deriveCallKey,
         encryptCallFrame,
         decryptCallFrame,
+        deriveCallSignalKey,
+        encryptCallSignal,
+        decryptCallSignal,
         computeHalfFingerprint,
         computeSafetyNumber,
         ensureLocalSignalIdentity,
@@ -2726,18 +2786,55 @@
       callSeconds = 0;
     }
 
-    async function sendWebRtcSignal(callId, kind, obj) {
+    let callPeerIdentityPub = null;
+
+    async function fetchWindowsIceServers() {
       try {
+        const res = await fetch(SUPABASE_URL + "/functions/v1/turn-credentials", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: "{}"
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
+            return data.iceServers;
+          }
+        }
+      } catch (e) {}
+      const servers = [...SANGAM_ICE_SERVERS];
+      const cfg = window.SANGAM_CONFIG || {};
+      if (cfg.turnUrl) {
+        const entry = { urls: cfg.turnUrl };
+        if (cfg.turnUsername) entry.username = cfg.turnUsername;
+        if (cfg.turnCredential) entry.credential = cfg.turnCredential;
+        servers.push(entry);
+      }
+      return servers;
+    }
+
+    async function sendWebRtcSignal(callId, kind, obj) {
+      if (!callPeerIdentityPub) return false;
+      try {
+        const encryptedPayload = await SangamCrypto.encryptCallSignal(
+          callId,
+          kind,
+          callPeerIdentityPub,
+          JSON.stringify(obj)
+        );
         await sbFetch("/rest/v1/call_signals", {
           method: "POST",
           body: JSON.stringify({
             call_id: callId,
             from_user: state.userId,
             kind,
-            payload: JSON.stringify(obj)
+            payload: encryptedPayload
           })
         });
-      } catch (e) {}
+        return true;
+      } catch (e) {
+        return false;
+      }
     }
 
     async function beginWindowsCallMedia(call, peerId, isVideo) {
@@ -2747,6 +2844,13 @@
       callPendingIce = [];
       callRemoteDescSet = false;
       callSeconds = 0;
+      callPeerIdentityPub = null;
+
+      try {
+        const peerDevs = await resolveAllDevicesForUser(peerId);
+        const primary = peerDevs.find(d => (d.device_key || 1) === 1) || peerDevs[0];
+        if (primary && primary.identity_key) callPeerIdentityPub = primary.identity_key;
+      } catch (e) {}
 
       const isCaller = call.caller === state.userId;
       document.getElementById("btnOverlayAnswer").classList.add("hidden");
@@ -2765,7 +2869,8 @@
         return;
       }
 
-      const pc = new RTCPeerConnection({ iceServers: SANGAM_ICE_SERVERS });
+      const iceServers = await fetchWindowsIceServers();
+      const pc = new RTCPeerConnection({ iceServers });
       callPeerConn = pc;
 
       pc.onicecandidate = (ev) => {
@@ -2830,10 +2935,23 @@
         }
       }
 
+      let receivedValidSignal = false;
+      const callStartedMs = Date.now();
+      let legacyNotified = false;
+
       async function handleRemoteSignal(sig) {
         if (!callPeerConn || !sig || !sig.payload) return;
+        const dec = await SangamCrypto.decryptCallSignal(call.id, sig.kind, sig.payload);
+        if (!dec || !dec.plain) {
+          showToast("Call security verification failed");
+          document.getElementById("callOverlayStatus").textContent = "Call security verification failed";
+          stopCallTimersAndAudio();
+          return;
+        }
+        receivedValidSignal = true;
+        if (dec.senderPub) callPeerIdentityPub = dec.senderPub;
         try {
-          const obj = JSON.parse(sig.payload);
+          const obj = JSON.parse(dec.plain);
           if (sig.kind === "offer") {
             await callPeerConn.setRemoteDescription(new RTCSessionDescription({ type: "offer", sdp: obj.sdp }));
             callRemoteDescSet = true;
@@ -2883,6 +3001,17 @@
           for (const sig of rows) {
             if (sig.id > callLastSignalId) callLastSignalId = sig.id;
             await handleRemoteSignal(sig);
+          }
+          if (!receivedValidSignal && !legacyNotified && Date.now() - callStartedMs > 5000) {
+            const legacyRows = await sbFetch(
+              "/rest/v1/call_chunks?call_id=eq." + encodeURIComponent(call.id) +
+              "&from_user=neq." + encodeURIComponent(state.userId) + "&select=id&limit=1"
+            );
+            if (Array.isArray(legacyRows) && legacyRows.length > 0) {
+              legacyNotified = true;
+              showToast("Update the app to call");
+              document.getElementById("callOverlayStatus").textContent = "Update the app to call";
+            }
           }
         } catch (e) {}
       }, 450);

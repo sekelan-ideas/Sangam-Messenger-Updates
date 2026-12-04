@@ -806,20 +806,31 @@ object Sangam {
         }
     }
 
-    /** Send one WebRTC signaling message (offer, answer, ice, or bye) for an active call. */
-    suspend fun sendCallSignal(callId: String, kind: String, payload: String) {
-        val me = userId() ?: return
-        runCatching {
+    /**
+     * Send one AES-256-GCM encrypted & AAD-authenticated WebRTC signaling message
+     * (offer, answer, ice, or bye) for an active call. Never inserts plaintext SDP/ICE.
+     */
+    suspend fun sendCallSignal(callId: String, kind: String, plainJson: String): Boolean {
+        val me = userId() ?: return false
+        val cm = crypto ?: return false
+        val peerPub = callPeerPubCache[callId] ?: resolveCallPeerPub(callId) ?: return false
+        val encrypted = cm.encryptCallSignal(callId, kind, peerPub, plainJson) ?: return false
+        return runCatching {
             client.from("call_signals").insert(
-                CallSignalInsert(callId = callId, fromUser = me, kind = kind, payload = payload)
+                CallSignalInsert(callId = callId, fromUser = me, kind = kind, payload = encrypted)
             )
-        }
+            true
+        }.getOrDefault(false)
     }
 
-    /** Fetch WebRTC signaling messages sent by the peer after `afterId`. */
-    suspend fun fetchCallSignals(callId: String, afterId: Long): List<CallSignalRow> = runCatching {
-        val me = userId() ?: return emptyList()
-        client.from("call_signals").select(Columns.ALL) {
+    /**
+     * Fetch and strictly decrypt WebRTC signaling messages sent by the peer after `afterId`.
+     * Rejects any signal that fails AES-256-GCM or AAD ("callId:kind") verification.
+     */
+    suspend fun fetchCallSignals(callId: String, afterId: Long): Pair<List<CallSignalRow>, Boolean> = runCatching {
+        val me = userId() ?: return emptyList<CallSignalRow>() to false
+        val cm = crypto ?: return emptyList<CallSignalRow>() to false
+        val rawRows = client.from("call_signals").select(Columns.ALL) {
             filter {
                 eq("call_id", callId)
                 neq("from_user", me)
@@ -827,7 +838,95 @@ object Sangam {
             }
             limit(40)
         }.decodeList<CallSignalRow>().sortedBy { it.id }
-    }.getOrDefault(emptyList())
+        val out = mutableListOf<CallSignalRow>()
+        var authFailed = false
+        for (r in rawRows) {
+            val (dec, senderPub) = cm.decryptCallSignal(callId, r.kind, r.payload)
+            if (dec == null) {
+                authFailed = true
+                continue
+            }
+            if (!senderPub.isNullOrBlank()) {
+                callPeerPubCache[callId] = senderPub
+            }
+            out.add(r.copy(payload = dec))
+        }
+        out to authFailed
+    }.getOrDefault(emptyList<CallSignalRow>() to false)
+
+    /** Returns true if the remote device is sending legacy call_chunks (old pre-WebRTC app). */
+    suspend fun hasLegacyCallChunks(callId: String): Boolean = runCatching {
+        val me = userId() ?: return false
+        val rows = client.from("call_chunks").select(Columns.list("id")) {
+            filter {
+                eq("call_id", callId)
+                neq("from_user", me)
+            }
+            limit(1)
+        }.decodeList<CallChunkRow>()
+        rows.isNotEmpty()
+    }.getOrDefault(false)
+
+    /**
+     * Fetch short-lived TURN/STUN ICE servers from the turn-credentials Edge Function,
+     * falling back to BuildConfig.TURN_* (if configured) + free STUN servers.
+     */
+    suspend fun fetchTurnIceServers(): List<org.webrtc.PeerConnection.IceServer> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<org.webrtc.PeerConnection.IceServer>()
+        runCatching {
+            val token = client.auth.currentSessionOrNull()?.accessToken
+            val baseUrl = BuildConfig.SUPABASE_URL.trimEnd('/')
+            if (!token.isNullOrBlank() && baseUrl.isNotBlank()) {
+                val url = java.net.URL("$baseUrl/functions/v1/turn-credentials")
+                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    doOutput = true
+                    setRequestProperty("apikey", BuildConfig.SUPABASE_ANON_KEY)
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode in 200..299) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val arr = org.json.JSONObject(body).optJSONArray("iceServers")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val urlsList = mutableListOf<String>()
+                            val uArr = item.optJSONArray("urls")
+                            if (uArr != null) {
+                                for (j in 0 until uArr.length()) {
+                                    uArr.optString(j).takeIf { it.isNotBlank() }?.let { urlsList.add(it) }
+                                }
+                            } else {
+                                item.optString("urls").takeIf { it.isNotBlank() }?.let { urlsList.add(it) }
+                            }
+                            if (urlsList.isEmpty()) continue
+                            val b = org.webrtc.PeerConnection.IceServer.builder(urlsList)
+                            item.optString("username").takeIf { it.isNotBlank() }?.let { b.setUsername(it) }
+                            item.optString("credential").takeIf { it.isNotBlank() }?.let { b.setPassword(it) }
+                            out.add(b.createIceServer())
+                        }
+                    }
+                }
+                conn.disconnect()
+            }
+        }
+        if (out.isEmpty()) {
+            out.add(org.webrtc.PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
+            out.add(org.webrtc.PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer())
+            out.add(org.webrtc.PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())
+            if (BuildConfig.TURN_URL.isNotBlank()) {
+                val tb = org.webrtc.PeerConnection.IceServer.builder(BuildConfig.TURN_URL)
+                if (BuildConfig.TURN_USERNAME.isNotBlank()) tb.setUsername(BuildConfig.TURN_USERNAME)
+                if (BuildConfig.TURN_CREDENTIAL.isNotBlank()) tb.setPassword(BuildConfig.TURN_CREDENTIAL)
+                out.add(tb.createIceServer())
+            }
+        }
+        out
+    }
 
     private val callPeerPubCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 

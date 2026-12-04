@@ -19,3 +19,7 @@ This folder contains the three Supabase Edge Functions used by Sangam. Every fun
 ### `desktop-pair` (`supabase/functions/desktop-pair/index.ts`)
 - **Purpose:** Mints a single-use magic-link `hashed_token` for the authenticated phone user (`admin.auth.admin.generateLink({ type: "magiclink", email })`) so Sangam for Windows can establish its own independent session via `POST /auth/v1/verify` without ever sending the user's password or sharing the phone's refresh token.
 - **Deploy:** Supabase Dashboard -> Edge Functions -> Create `desktop-pair` -> paste `supabase/functions/desktop-pair/index.ts` -> Deploy (keep JWT verification ON).
+
+### `turn-credentials` (`supabase/functions/turn-credentials/index.ts`)
+- **Purpose:** Verifies the signed-in caller's JWT and mints short-lived (1-hour) TURN ICE server credentials for WebRTC calls (supports Cloudflare Calls 1 TB/month free or coturn/Metered.ca TURN REST secrets) without embedding any TURN credentials in client apps.
+- **Deploy:** Supabase Dashboard -> Edge Functions -> Create `turn-credentials` -> paste `supabase/functions/turn-credentials/index.ts` -> Deploy (keep JWT verification ON).

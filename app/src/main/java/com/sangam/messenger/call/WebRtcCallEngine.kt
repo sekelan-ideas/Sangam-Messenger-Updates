@@ -84,11 +84,9 @@ class WebRtcCallEngine(
                 .setVideoDecoderFactory(decoderFactory)
                 .createPeerConnectionFactory()
 
-            val iceServers = listOf(
-                PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-                PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-                PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
-            )
+            val iceServers = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                Sangam.fetchTurnIceServers()
+            }
             val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
@@ -165,15 +163,28 @@ class WebRtcCallEngine(
                 }
             }
 
-            // Start signaling loop (wakes instantly on SangamRealtime + 400ms fallback while connecting)
+            // Start encrypted signaling loop (wakes instantly on SangamRealtime + 450ms fallback while connecting)
             SangamRealtime.ensureConnected()
             scope.launch {
                 var lastId = 0L
+                var receivedValidSignal = false
+                val startedAt = System.currentTimeMillis()
                 while (isActive && !disposed) {
-                    val rows = Sangam.fetchCallSignals(callId, lastId)
+                    val (rows, authFailed) = Sangam.fetchCallSignals(callId, lastId)
+                    if (authFailed) {
+                        onConnectionState("Call security verification failed")
+                        peerConnection?.close()
+                        break
+                    }
                     for (r in rows) {
                         if (r.id > lastId) lastId = r.id
+                        receivedValidSignal = true
                         handleRemoteSignal(r.kind, r.payload)
+                    }
+                    if (!receivedValidSignal && System.currentTimeMillis() - startedAt > 5_000L) {
+                        if (Sangam.hasLegacyCallChunks(callId)) {
+                            onConnectionState("Update the app to call")
+                        }
                     }
                     SangamRealtime.awaitWake(1_500L, 450L)
                 }

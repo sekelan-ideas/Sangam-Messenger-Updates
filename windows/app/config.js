@@ -3,6 +3,9 @@
 window.SANGAM_CONFIG = {
   privacyUrl: "",   // e.g. "https://yourname.github.io/sangam/privacy.html"
   supportEmail: "", // e.g. "support@yourdomain.com"
+  turnUrl: "",      // optional fallback TURN URL (prefer turn-credentials Edge Function)
+  turnUsername: "", // optional fallback TURN username
+  turnCredential: "", // optional fallback TURN credential
   ENCRYPTION_VERIFIED: false,
 
   get SHORT_ENCRYPTION_LABEL() {

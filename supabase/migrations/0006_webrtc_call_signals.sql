@@ -94,4 +94,40 @@ BEGIN
     END LOOP;
 END $$;
 
+
+-- Delete abandoned call_signals rows older than 1 hour
+CREATE OR REPLACE FUNCTION public.cleanup_abandoned_call_signals()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    DELETE FROM public.call_signals
+     WHERE created_at < now() - interval '1 hour';
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_call_signals_cleanup_stale ON public.call_signals;
+CREATE TRIGGER trg_call_signals_cleanup_stale
+    AFTER INSERT ON public.call_signals
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION public.cleanup_abandoned_call_signals();
+
+-- Also schedule hourly cleanup via pg_cron if the extension is enabled on this project
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+        PERFORM cron.schedule(
+            'sangam_cleanup_abandoned_call_signals',
+            '0 * * * *',
+            $$DELETE FROM public.call_signals WHERE created_at < now() - interval '1 hour';$$
+        );
+    END IF;
+EXCEPTION WHEN OTHERS THEN
+    -- pg_cron not available on this tier; AFTER INSERT trigger handles cleanup automatically
+    NULL;
+END $$;
+
 COMMIT;
