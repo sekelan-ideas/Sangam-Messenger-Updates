@@ -75,6 +75,9 @@ object SangamRealtime {
                 sendJoin(webSocket, "realtime:public:calls", jwt, listOf(
                     Triple("*", "public", "calls")
                 ))
+                sendJoin(webSocket, "realtime:public:call_signals", jwt, listOf(
+                    Triple("*", "public", "call_signals")
+                ))
                 startHeartbeat(webSocket)
             }
 

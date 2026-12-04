@@ -350,3 +350,14 @@ Both Android (`SangamRealtime.kt`) and Windows (`windows/app/app.js`) connect to
 2. **Automatic Safe Fallback Behavior:**
    - Neither app slows down its fallback HTTP polling until the Supabase Realtime server confirms the channel subscription (`phx_reply` with `status: "ok"`) or delivers a real `postgres_changes` event.
    - If Realtime replication is not enabled yet (or the WebSocket disconnects), Android stays at its original **2s** (active chat) / **8s** (chat list) polling speed and Windows stays at its original **4s** polling speed.
+
+
+---
+
+## Pack B — WebRTC Voice & Video Calling (`0006_webrtc_call_signals.sql`)
+
+1. Run **`supabase/migrations/0006_webrtc_call_signals.sql`** in the Supabase SQL Editor.
+   - Creates `public.call_signals` with participant-only RLS (`caller` or `callee`).
+   - Idempotently adds `public.messages`, `public.calls`, and `public.call_signals` to `supabase_realtime` (safe to re-run; never errors with `42710`).
+2. Verify with CHECK 7 in `supabase/verify.sql`.
+3. Test 1-to-1 voice and video calls between **Android (`v2.14.7`)** and **Windows (`Fixed-10`)** — media streams peer-to-peer via WebRTC DTLS-SRTP with hardware echo cancellation.

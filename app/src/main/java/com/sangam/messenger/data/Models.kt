@@ -270,6 +270,23 @@ data class CallChunkRow(
 )
 
 @Serializable
+data class CallSignalRow(
+    val id: Long = 0,
+    @SerialName("call_id") val callId: String,
+    @SerialName("from_user") val fromUser: String,
+    val kind: String,
+    val payload: String
+)
+
+@Serializable
+data class CallSignalInsert(
+    @SerialName("call_id") val callId: String,
+    @SerialName("from_user") val fromUser: String,
+    val kind: String,
+    val payload: String
+)
+
+@Serializable
 data class CallChunkInsert(
     @SerialName("call_id") val callId: String,
     @SerialName("from_user") val sender: String,

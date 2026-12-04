@@ -799,7 +799,35 @@ object Sangam {
                 filter { eq("call_id", callId) }
             }
         }
+        runCatching {
+            client.from("call_signals").delete {
+                filter { eq("call_id", callId) }
+            }
+        }
     }
+
+    /** Send one WebRTC signaling message (offer, answer, ice, or bye) for an active call. */
+    suspend fun sendCallSignal(callId: String, kind: String, payload: String) {
+        val me = userId() ?: return
+        runCatching {
+            client.from("call_signals").insert(
+                CallSignalInsert(callId = callId, fromUser = me, kind = kind, payload = payload)
+            )
+        }
+    }
+
+    /** Fetch WebRTC signaling messages sent by the peer after `afterId`. */
+    suspend fun fetchCallSignals(callId: String, afterId: Long): List<CallSignalRow> = runCatching {
+        val me = userId() ?: return emptyList()
+        client.from("call_signals").select(Columns.ALL) {
+            filter {
+                eq("call_id", callId)
+                neq("from_user", me)
+                gt("id", afterId)
+            }
+            limit(40)
+        }.decodeList<CallSignalRow>().sortedBy { it.id }
+    }.getOrDefault(emptyList())
 
     private val callPeerPubCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 

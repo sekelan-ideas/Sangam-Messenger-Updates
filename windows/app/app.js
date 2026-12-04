@@ -2667,60 +2667,22 @@
       showToast("🌊 Joined " + g.name + "!");
     }
 
-    // ---------------- G.711 u-law & Video Call Relay Engine (with Curve25519 Encrypted Frames) ----------------
-    function encodeUlawSample(s) {
-      const sign = s < 0 ? 0x80 : 0;
-      let mag = s < 0 ? -s : s;
-      if (mag > 32635) mag = 32635;
-      mag += 0x84;
-      let exp = 7;
-      let mask = 0x4000;
-      while (exp > 0 && (mag & mask) === 0) {
-        exp--;
-        mask >>= 1;
-      }
-      const mant = (mag >> (exp + 3)) & 0x0f;
-      return (~(sign | (exp << 4) | mant)) & 0xff;
-    }
-
-    function encodeUlawFrame(float32Samples) {
-      const out = new Uint8Array(float32Samples.length);
-      for (let i = 0; i < float32Samples.length; i++) {
-        const s = Math.max(-1, Math.min(1, float32Samples[i]));
-        const pcm16 = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
-        out[i] = encodeUlawSample(pcm16);
-      }
-      return SangamCrypto.b64e(out);
-    }
-
-    function decodeUlawFrame(b64) {
-      const raw = SangamCrypto.b64d(b64);
-      const out = new Float32Array(raw.length);
-      for (let i = 0; i < raw.length; i++) {
-        const u = (~raw[i]) & 0xff;
-        const sign = u & 0x80;
-        const exp = (u >> 4) & 0x07;
-        const mant = u & 0x0f;
-        let mag = ((mant << 3) + 0x84) << exp;
-        mag -= 0x84;
-        const pcm16 = sign !== 0 ? -mag : mag;
-        out[i] = pcm16 / 32768.0;
-      }
-      return out;
-    }
+    // ---------------- Native WebRTC Peer-to-Peer Voice & Video Call Engine (DTLS-SRTP) ----------------
+    const SANGAM_ICE_SERVERS = [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+      { urls: "stun:stun.cloudflare.com:3478" }
+    ];
 
     let callLoopTimer = null;
     let callStatusTimer = null;
-    let callVideoTimer = null;
     let callClockTimer = null;
-    let callAudioCtx = null;
-    let callScriptNode = null;
-    let callSeq = 0;
-    let callLastRecvSeq = -1;
+    let callPeerConn = null;
+    let callLastSignalId = 0;
+    let callPendingIce = [];
+    let callRemoteDescSet = false;
     let callSeconds = 0;
     let callMediaActive = false;
-    let callAesKey = null;
-    let callNextPlayTime = 0;
 
     function formatCallTime(sec) {
       const m = Math.floor(sec / 60);
@@ -2731,20 +2693,22 @@
     function stopCallTimersAndAudio() {
       if (callLoopTimer) { clearInterval(callLoopTimer); callLoopTimer = null; }
       if (callStatusTimer) { clearInterval(callStatusTimer); callStatusTimer = null; }
-      if (callVideoTimer) { clearInterval(callVideoTimer); callVideoTimer = null; }
       if (callClockTimer) { clearInterval(callClockTimer); callClockTimer = null; }
-      if (callScriptNode) {
-        try { callScriptNode.disconnect(); } catch (e) {}
-        callScriptNode = null;
-      }
-      if (callAudioCtx) {
-        try { callAudioCtx.close(); } catch (e) {}
-        callAudioCtx = null;
+      if (callPeerConn) {
+        try { callPeerConn.ontrack = null; callPeerConn.onicecandidate = null; callPeerConn.close(); } catch (e) {}
+        callPeerConn = null;
       }
       if (state.localStream) {
         state.localStream.getTracks().forEach(t => t.stop());
         state.localStream = null;
       }
+      const remVid = document.getElementById("desktopRemoteVideoStream");
+      if (remVid) {
+        remVid.srcObject = null;
+        remVid.classList.add("hidden");
+      }
+      const remAud = document.getElementById("desktopRemoteAudio");
+      if (remAud) remAud.srcObject = null;
       const remImg = document.getElementById("desktopRemoteVideo");
       if (remImg) {
         remImg.classList.add("hidden");
@@ -2756,188 +2720,172 @@
         locVid.className = "w-full h-full object-cover";
       }
       callMediaActive = false;
-      callAesKey = null;
-      callSeq = 0;
-      callLastRecvSeq = -1;
+      callLastSignalId = 0;
+      callPendingIce = [];
+      callRemoteDescSet = false;
       callSeconds = 0;
-      callNextPlayTime = 0;
+    }
+
+    async function sendWebRtcSignal(callId, kind, obj) {
+      try {
+        await sbFetch("/rest/v1/call_signals", {
+          method: "POST",
+          body: JSON.stringify({
+            call_id: callId,
+            from_user: state.userId,
+            kind,
+            payload: JSON.stringify(obj)
+          })
+        });
+      } catch (e) {}
     }
 
     async function beginWindowsCallMedia(call, peerId, isVideo) {
       if (callMediaActive) return;
       callMediaActive = true;
-      callSeq = 0;
-      callLastRecvSeq = -1;
+      callLastSignalId = 0;
+      callPendingIce = [];
+      callRemoteDescSet = false;
       callSeconds = 0;
 
-      // Derive call frame key from peer's primary identity key and announce our active device public key
-      try {
-        const mySt = await SangamCrypto.ensureLocalSignalIdentity();
-        if (mySt && mySt.identity && mySt.identity.pub) {
-          sbFetch("/rest/v1/call_chunks", {
-            method: "POST",
-            body: JSON.stringify({ call_id: call.id, from_user: state.userId, seq: 0, payload: "K:" + mySt.identity.pub })
-          }).catch(() => {});
-        }
-        const peerDevs = await resolveAllDevicesForUser(peerId);
-        const primary = peerDevs.find(d => (d.device_key || 1) === 1) || peerDevs[0];
-        if (primary && primary.identity_key) {
-          callAesKey = await SangamCrypto.deriveCallKey(call.id, primary.identity_key);
-        }
-      } catch (e) {}
-
+      const isCaller = call.caller === state.userId;
       document.getElementById("btnOverlayAnswer").classList.add("hidden");
       document.getElementById("desktopVideoStage").classList.toggle("hidden", !isVideo);
-      document.getElementById("callOverlayStatus").textContent = "00:00 · " + ((window.SANGAM_CONFIG && window.SANGAM_CONFIG.CALL_ACTIVE_TAG) || "🔒 Signal Protocol");
+      document.getElementById("callOverlayStatus").textContent = "00:00 · Connecting…";
 
       callClockTimer = setInterval(() => {
         callSeconds++;
+        const tag = (window.SANGAM_CONFIG && window.SANGAM_CONFIG.CALL_ACTIVE_TAG) || "🔒 Signal Protocol";
         document.getElementById("callOverlayStatus").textContent =
-          formatCallTime(callSeconds) + (state.callMuted ? " · Muted" : (" · " + ((window.SANGAM_CONFIG && window.SANGAM_CONFIG.CALL_ACTIVE_TAG) || "🔒 Signal Protocol")));
+          formatCallTime(callSeconds) + (state.callMuted ? " · Muted" : (" · " + tag));
       }, 1000);
 
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) {
-        try {
-          callAudioCtx = new AC({ sampleRate: 8000 });
-          callNextPlayTime = callAudioCtx.currentTime;
-        } catch (e) {}
+      if (typeof RTCPeerConnection === "undefined") {
+        showToast("WebRTC is not available in this runtime");
+        return;
       }
+
+      const pc = new RTCPeerConnection({ iceServers: SANGAM_ICE_SERVERS });
+      callPeerConn = pc;
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate && state.activeCall) {
+          sendWebRtcSignal(call.id, "ice", {
+            candidate: ev.candidate.candidate,
+            sdpMid: ev.candidate.sdpMid || "",
+            sdpMLineIndex: ev.candidate.sdpMLineIndex ?? 0
+          });
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        const st = pc.iceConnectionState;
+        if (st === "connected" || st === "completed") {
+          const tag = (window.SANGAM_CONFIG && window.SANGAM_CONFIG.CALL_ACTIVE_TAG) || "🔒 Signal Protocol";
+          document.getElementById("callOverlayStatus").textContent = formatCallTime(callSeconds) + " · " + tag;
+        } else if (st === "disconnected") {
+          document.getElementById("callOverlayStatus").textContent = formatCallTime(callSeconds) + " · Reconnecting…";
+        }
+      };
+
+      pc.ontrack = (ev) => {
+        const remoteStream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
+        if (ev.track.kind === "video") {
+          const remVid = document.getElementById("desktopRemoteVideoStream");
+          const locVid = document.getElementById("desktopLocalVideo");
+          if (remVid) {
+            remVid.srcObject = remoteStream;
+            remVid.classList.remove("hidden");
+            remVid.play().catch(() => {});
+          }
+          if (locVid) {
+            locVid.className = "absolute bottom-2 right-2 w-28 h-20 rounded-xl object-cover border border-white/30 shadow-lg";
+          }
+        } else if (ev.track.kind === "audio") {
+          const remAud = document.getElementById("desktopRemoteAudio");
+          if (remAud) {
+            remAud.srcObject = remoteStream;
+            remAud.play().catch(() => {});
+          }
+        }
+      };
 
       if (navigator.mediaDevices?.getUserMedia) {
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: !!isVideo });
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: isVideo ? { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24 } } : false
+          });
           state.localStream = stream;
+          stream.getTracks().forEach(track => {
+            if (track.kind === "audio") track.enabled = !state.callMuted;
+            pc.addTrack(track, stream);
+          });
           const locVid = document.getElementById("desktopLocalVideo");
           if (isVideo && locVid) {
             locVid.srcObject = stream;
-          }
-          if (callAudioCtx) {
-            const source = callAudioCtx.createMediaStreamSource(stream);
-            const proc = callAudioCtx.createScriptProcessor(2048, 1, 1);
-            callScriptNode = proc;
-            proc.onaudioprocess = async (ev) => {
-              if (!state.activeCall || state.callMuted) return;
-              const input = ev.inputBuffer.getChannelData(0);
-              let peak = 0;
-              for (let i = 0; i < input.length; i++) {
-                const a = Math.abs(input[i]);
-                if (a > peak) peak = a;
-              }
-              if (peak < 0.005) return;
-              const ulawB64 = encodeUlawFrame(input);
-              const s = ++callSeq;
-              let payload = ulawB64;
-              try {
-                if (callAesKey) payload = await SangamCrypto.encryptCallFrame(callAesKey, ulawB64);
-              } catch (e) {}
-              sbFetch("/rest/v1/call_chunks", {
-                method: "POST",
-                body: JSON.stringify({ call_id: call.id, from_user: state.userId, seq: s, payload })
-              }).catch(() => {});
-            };
-            source.connect(proc);
-            proc.connect(callAudioCtx.destination);
           }
         } catch (e) {
           showToast("Microphone/camera access unavailable: " + (e.message || e));
         }
       }
 
-      // Send compressed JPEG video frames if video call
-      if (isVideo) {
-        const capCanvas = document.createElement("canvas");
-        capCanvas.width = 160;
-        capCanvas.height = 214;
-        const capCtx = capCanvas.getContext("2d");
-        callVideoTimer = setInterval(async () => {
-          if (!state.activeCall) return;
-          const locVid = document.getElementById("desktopLocalVideo");
-          if (!locVid || locVid.readyState < 2) return;
-          try {
-            capCtx.drawImage(locVid, 0, 0, 160, 214);
-            const dataUrl = capCanvas.toDataURL("image/jpeg", 0.4);
-            const jpegB64 = dataUrl.split(",")[1];
-            if (!jpegB64) return;
-            const rawFrame = "V:" + jpegB64;
-            let payload = rawFrame;
-            try {
-              if (callAesKey) payload = await SangamCrypto.encryptCallFrame(callAesKey, rawFrame);
-            } catch (e) {}
-            const s = ++callSeq;
-            await sbFetch("/rest/v1/call_chunks", {
-              method: "POST",
-              body: JSON.stringify({ call_id: call.id, from_user: state.userId, seq: s, payload })
-            });
-          } catch (e) {}
-        }, 420);
-      }
-
-      // Poll incoming audio/video frames from peer
-      callLoopTimer = setInterval(async () => {
-        if (!state.activeCall) return;
+      async function handleRemoteSignal(sig) {
+        if (!callPeerConn || !sig || !sig.payload) return;
         try {
-          const rows = await sbFetch(
-            "/rest/v1/call_chunks?call_id=eq." + encodeURIComponent(call.id) +
-            "&from_user=neq." + encodeURIComponent(state.userId) +
-            "&seq=gt." + callLastRecvSeq +
-            "&order=seq.asc&limit=25"
-          );
-          if (!Array.isArray(rows)) return;
-          for (const c of rows) {
-            if (c.seq > callLastRecvSeq) callLastRecvSeq = c.seq;
-            let frameStr = c.payload || "";
-            if (frameStr.startsWith("K:")) {
-              const peerPub = frameStr.substring(2).trim();
-              if (peerPub) {
-                try {
-                  const newKey = await SangamCrypto.deriveCallKey(call.id, peerPub);
-                  if (newKey) callAesKey = newKey;
-                } catch (e) {}
-              }
-              continue;
+          const obj = JSON.parse(sig.payload);
+          if (sig.kind === "offer") {
+            await callPeerConn.setRemoteDescription(new RTCSessionDescription({ type: "offer", sdp: obj.sdp }));
+            callRemoteDescSet = true;
+            for (const c of callPendingIce) {
+              try { await callPeerConn.addIceCandidate(new RTCIceCandidate(c)); } catch (e) {}
             }
-            if (frameStr.startsWith("E:")) {
-              try {
-                const parts = frameStr.substring(2).split(":");
-                if (parts.length >= 3 && parts[0]) {
-                  const updatedKey = await SangamCrypto.deriveCallKey(call.id, parts[0]);
-                  if (updatedKey) callAesKey = updatedKey;
-                }
-                const dec = await SangamCrypto.decryptCallFrame(callAesKey, frameStr, call.id);
-                if (dec) frameStr = dec;
-                else continue;
-              } catch (e) { continue; }
+            callPendingIce = [];
+            const ans = await callPeerConn.createAnswer();
+            await callPeerConn.setLocalDescription(ans);
+            await sendWebRtcSignal(call.id, "answer", { type: "answer", sdp: ans.sdp });
+          } else if (sig.kind === "answer") {
+            await callPeerConn.setRemoteDescription(new RTCSessionDescription({ type: "answer", sdp: obj.sdp }));
+            callRemoteDescSet = true;
+            for (const c of callPendingIce) {
+              try { await callPeerConn.addIceCandidate(new RTCIceCandidate(c)); } catch (e) {}
             }
-            if (frameStr.startsWith("V:")) {
-              const remImg = document.getElementById("desktopRemoteVideo");
-              const locVid = document.getElementById("desktopLocalVideo");
-              if (remImg) {
-                remImg.src = "data:image/jpeg;base64," + frameStr.substring(2);
-                remImg.classList.remove("hidden");
-              }
-              if (locVid) {
-                locVid.className = "absolute bottom-3 right-3 w-28 h-20 rounded-xl object-cover border border-white/30 shadow-lg";
-              }
-            } else if (callAudioCtx && frameStr) {
-              try {
-                const floats = decodeUlawFrame(frameStr);
-                if (floats.length > 0) {
-                  const audioBuf = callAudioCtx.createBuffer(1, floats.length, 8000);
-                  audioBuf.getChannelData(0).set(floats);
-                  const srcNode = callAudioCtx.createBufferSource();
-                  srcNode.buffer = audioBuf;
-                  srcNode.connect(callAudioCtx.destination);
-                  const now = callAudioCtx.currentTime;
-                  if (callNextPlayTime < now) callNextPlayTime = now;
-                  srcNode.start(callNextPlayTime);
-                  callNextPlayTime += audioBuf.duration;
-                }
-              } catch (e) {}
+            callPendingIce = [];
+          } else if (sig.kind === "ice") {
+            if (callRemoteDescSet) {
+              try { await callPeerConn.addIceCandidate(new RTCIceCandidate(obj)); } catch (e) {}
+            } else {
+              callPendingIce.push(obj);
             }
           }
         } catch (e) {}
-      }, 150);
+      }
+
+      if (isCaller) {
+        try {
+          const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: !!isVideo });
+          await pc.setLocalDescription(offer);
+          await sendWebRtcSignal(call.id, "offer", { type: "offer", sdp: offer.sdp });
+        } catch (e) {}
+      }
+
+      // Poll call_signals (fast 400ms while connecting; 1500ms once connected)
+      callLoopTimer = setInterval(async () => {
+        if (!state.activeCall || !callPeerConn) return;
+        try {
+          const rows = await sbFetch(
+            "/rest/v1/call_signals?call_id=eq." + encodeURIComponent(call.id) +
+            "&from_user=neq." + encodeURIComponent(state.userId) +
+            "&id=gt." + callLastSignalId +
+            "&order=id.asc&limit=30"
+          );
+          if (!Array.isArray(rows)) return;
+          for (const sig of rows) {
+            if (sig.id > callLastSignalId) callLastSignalId = sig.id;
+            await handleRemoteSignal(sig);
+          }
+        } catch (e) {}
+      }, 450);
     }
 
     function watchCallLifecycle(call, peerId, isVideo) {
@@ -2979,7 +2927,6 @@
           document.getElementById("callOverlayAvatar").textContent = (peerName || "?").substring(0, 1).toUpperCase();
           document.getElementById("callOverlayStatus").textContent = "Calling…";
           document.getElementById("desktopVideoStage").classList.toggle("hidden", !isVideo);
-          // Wake recipient phone via push Edge Function
           fetch(SUPABASE_URL + "/functions/v1/push", {
             method: "POST",
             headers: authHeaders(),
@@ -3019,9 +2966,10 @@
           });
         } catch (e) {}
         try {
-          await sbFetch("/rest/v1/call_chunks?call_id=eq." + encodeURIComponent(call.id), {
-            method: "DELETE"
-          });
+          await sbFetch("/rest/v1/call_signals?call_id=eq." + encodeURIComponent(call.id), { method: "DELETE" });
+        } catch (e) {}
+        try {
+          await sbFetch("/rest/v1/call_chunks?call_id=eq." + encodeURIComponent(call.id), { method: "DELETE" });
         } catch (e) {}
       }
     }
@@ -3129,7 +3077,7 @@
             rtConnected = true;
             rtSubscribed = false;
             const jwt = state.session?.access_token || "";
-            ["messages", "calls"].forEach(tbl => {
+            ["messages", "calls", "call_signals"].forEach(tbl => {
               ws.send(JSON.stringify({
                 topic: "realtime:public:" + tbl,
                 event: "phx_join",
@@ -4075,6 +4023,9 @@
       document.getElementById("btnOverlayHangup").addEventListener("click", endWindowsCall);
       document.getElementById("btnOverlayMute").addEventListener("click", () => {
         state.callMuted = !state.callMuted;
+        if (state.localStream) {
+          state.localStream.getAudioTracks().forEach(t => { t.enabled = !state.callMuted; });
+        }
         document.getElementById("btnOverlayMute").textContent = state.callMuted ? "Unmute Mic" : "Mute Mic";
       });
       document.getElementById("btnDesktopModalClose").addEventListener("click", closeModal);

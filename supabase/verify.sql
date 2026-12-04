@@ -60,3 +60,12 @@ select grantee, privilege_type
    and table_name = 'desktop_pairings'
    and grantee in ('anon', 'authenticated', 'PUBLIC')
  order by grantee, privilege_type;
+
+-- CHECK 7: WebRTC call_signals table & supabase_realtime publication (after 0006_webrtc_call_signals.sql)
+-- EXPECTED: 3 rows ('calls', 'call_signals', 'messages')
+select tablename
+  from pg_publication_tables
+ where pubname = 'supabase_realtime'
+   and schemaname = 'public'
+   and tablename in ('messages', 'calls', 'call_signals')
+ order by tablename;
