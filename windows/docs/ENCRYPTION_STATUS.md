@@ -40,3 +40,6 @@ If any account was ever paired with Sangam for Windows prior to Round 4 (`0005_l
 2. In the Supabase Dashboard -> **Storage** -> **`avatars`**, delete any leftover `pair_*.json` or `pair_*.bin` files.
 
 3. Change the account password for any user account that used QR pairing under earlier builds.
+## Document Attachments & Automated CI Verification (v2.15.0)
+- **Encrypted document attachments (`t = "d"`):** Files up to 25 MB are encrypted client-side with a fresh AES-256-GCM key and 12-byte IV before uploading to Supabase Storage; the key, IV, filename, and storage path travel only inside the Signal-encrypted envelope.
+- **Automated CI (`.github/workflows/ci.yml`):** Runs all Node/Python crypto, signaling, and security suites on every push, including `tests/independent_interop.py` against `python-axolotl`. `ENCRYPTION_VERIFIED` remains `false` until the maintainer explicitly signs off after reviewing a green CI run.

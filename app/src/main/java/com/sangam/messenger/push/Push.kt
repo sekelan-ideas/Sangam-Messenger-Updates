@@ -178,32 +178,51 @@ class PushService : FirebaseMessagingService() {
 
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
 
-        // A ringing voice or video call gets its own card that takes over the screen.
+        // A ringing voice or video call gets a CallStyle full-screen card with Answer & Decline.
         val isCall = body.contains("Incoming voice call") || body.contains("Incoming video call")
         if (isCall) {
             manager.createNotificationChannel(Push.callChannel())
-            val ring = Intent(this, com.sangam.messenger.MainActivity::class.java).apply {
+            val notifId = peerId.hashCode() + 7
+            val answerIntent = Intent(this, com.sangam.messenger.MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("incoming_call_peer_id", peerId)
             }
-            val ringPending = PendingIntent.getActivity(
-                this, peerId.hashCode() + 7, ring,
+            val answerPending = PendingIntent.getActivity(
+                this, notifId, answerIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val declineIntent = Intent(this, CallActionReceiver::class.java).apply {
+                action = CallActionReceiver.ACTION_DECLINE_CALL
+                putExtra(CallActionReceiver.EXTRA_PEER_ID, peerId)
+                putExtra(CallActionReceiver.EXTRA_NOTIF_ID, notifId)
+            }
+            val declinePending = PendingIntent.getBroadcast(
+                this, notifId + 1, declineIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val callerPerson = Person.Builder()
+                .setName(title)
+                .setImportant(true)
+                .build()
+            val callStyle = NotificationCompat.CallStyle
+                .forIncomingCall(callerPerson, declinePending, answerPending)
+                .setIsVideo(body.contains("Incoming video call"))
             val callCard = NotificationCompat.Builder(this, Push.CALL_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_sangam)
                 .setColor(0xFF3CB3D6.toInt())
                 .setSubText("Sangam Call")
                 .setContentTitle(title)
-                .setContentText(body + " · Tap to answer")
+                .setContentText(body)
+                .setStyle(callStyle)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setOngoing(true)
                 .setAutoCancel(true)
                 .setTimeoutAfter(45_000L)
-                .setFullScreenIntent(ringPending, true)
-                .setContentIntent(ringPending)
+                .setFullScreenIntent(answerPending, true)
+                .setContentIntent(answerPending)
                 .build()
-            manager.notify(peerId.hashCode() + 7, callCard)
+            manager.notify(notifId, callCard)
             return
         }
 
@@ -251,5 +270,34 @@ class PushService : FirebaseMessagingService() {
             .build()
 
         manager.notify(peerId.hashCode(), notification)
+    }
+}
+
+
+/** Handles Decline taps directly from the Android CallStyle notification. */
+class CallActionReceiver : android.content.BroadcastReceiver() {
+    companion object {
+        const val ACTION_DECLINE_CALL = "com.sangam.messenger.ACTION_DECLINE_CALL"
+        const val EXTRA_PEER_ID = "peer_id"
+        const val EXTRA_NOTIF_ID = "notif_id"
+    }
+
+    override fun onReceive(context: android.content.Context, intent: Intent) {
+        if (intent.action != ACTION_DECLINE_CALL) return
+        val peerId = intent.getStringExtra(EXTRA_PEER_ID) ?: return
+        val notifId = intent.getIntExtra(EXTRA_NOTIF_ID, peerId.hashCode() + 7)
+        runCatching {
+            val nm = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(notifId)
+        }
+        val pending = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                Sangam.restoreSession()
+                Sangam.declineLatestCallFrom(peerId)
+            } finally {
+                pending.finish()
+            }
+        }
     }
 }

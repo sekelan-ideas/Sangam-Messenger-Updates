@@ -828,8 +828,8 @@ object Sangam {
      * Rejects any signal that fails AES-256-GCM or AAD ("callId:kind") verification.
      */
     suspend fun fetchCallSignals(callId: String, afterId: Long): Pair<List<CallSignalRow>, Boolean> = runCatching {
-        val me = userId() ?: return emptyList<CallSignalRow>() to false
-        val cm = crypto ?: return emptyList<CallSignalRow>() to false
+        val me = userId() ?: return@runCatching emptyList<CallSignalRow>() to false
+        val cm = crypto ?: return@runCatching emptyList<CallSignalRow>() to false
         val rawRows = client.from("call_signals").select(Columns.ALL) {
             filter {
                 eq("call_id", callId)
@@ -854,10 +854,27 @@ object Sangam {
         out to authFailed
     }.getOrDefault(emptyList<CallSignalRow>() to false)
 
+    /** Decline the latest ringing call from `peerId` (invoked by the CallStyle Decline button). */
+    suspend fun declineLatestCallFrom(peerId: String) {
+        val me = userId() ?: return
+        runCatching {
+            val row = client.from("calls").select(Columns.ALL) {
+                filter {
+                    eq("caller", peerId)
+                    eq("callee", me)
+                    eq("status", "ringing")
+                }
+                order("created_at", Order.DESCENDING)
+                limit(1)
+            }.decodeList<CallRow>().firstOrNull() ?: return
+            endCall(row.id, declined = true)
+        }
+    }
+
     /** Returns true if the remote device is sending legacy call_chunks (old pre-WebRTC app). */
     suspend fun hasLegacyCallChunks(callId: String): Boolean = runCatching {
-        val me = userId() ?: return false
-        val rows = client.from("call_chunks").select(Columns.list("id")) {
+        val me = userId() ?: return@runCatching false
+        val rows = client.from("call_chunks").select(Columns.ALL) {
             filter {
                 eq("call_id", callId)
                 neq("from_user", me)

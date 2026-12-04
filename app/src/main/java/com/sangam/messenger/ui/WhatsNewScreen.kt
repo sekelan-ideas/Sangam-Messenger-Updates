@@ -39,10 +39,10 @@ data class ReleaseNotes(val version: String, val items: List<String>)
 
 val releaseNotes: List<ReleaseNotes> = listOf(
     ReleaseNotes(BuildConfig.VERSION_NAME, listOf(
-        "Peer-to-peer WebRTC (DTLS-SRTP) HD voice & video calls with hardware echo cancellation",
-        "Instant Supabase Realtime WebSocket delivery across Android and Windows",
-        "Magic-link QR desktop pairing, 60-digit Safety Numbers & key-change warnings",
-        "Rate-limit-proof in-app updater that works reliably on all mobile networks"
+        "Full-screen Android CallStyle incoming-call notifications with Answer & Decline",
+        "Encrypted WebRTC call signaling (AES-256-GCM + AAD) & short-lived TURN support",
+        "Windows incoming-call desktop alerts, repeating ringtone & Ctrl+F in-chat search",
+        "Hardened APK-only in-app updater, CI crypto verification & store packaging"
     ))
 )
 

@@ -99,6 +99,11 @@
             </intent-filter>
         </service>
 
+        <!-- Handles Decline button on Android CallStyle incoming call notifications. -->
+        <receiver
+            android:name=".push.CallActionReceiver"
+            android:exported="false" />
+
         <!-- Nearby mode: keeps the Wi-Fi link alive while it is on. -->
         <service
             android:name=".nearby.NearbyService"

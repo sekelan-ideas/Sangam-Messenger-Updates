@@ -54,7 +54,6 @@ object Updater {
                     val rel = Json { ignoreUnknownKeys = true }.decodeFromString<GhRelease>(body)
                     val remote = rel.tag.removePrefix("v").removePrefix("V").trim()
                     val apkAsset = rel.assets.firstOrNull { it.url.endsWith(".apk", ignoreCase = true) }
-                        ?: rel.assets.firstOrNull()
                     if (apkAsset == null || !isNewer(remote, BuildConfig.VERSION_NAME)) null
                     else UpdateInfo(remote, apkAsset.url, rel.body?.trim().orEmpty())
                 } finally {

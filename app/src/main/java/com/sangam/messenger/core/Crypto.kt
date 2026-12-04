@@ -497,7 +497,7 @@ class CryptoManager(private val context: Context) {
      * with AES-256-GCM using AAD = "$callId:$kind". Never returns plaintext.
      */
     fun encryptCallSignal(callId: String, kind: String, peerIdentityPubB64: String, plainJson: String): String? = runCatching {
-        val key = deriveCallSignalKey(callId, peerIdentityPubB64) ?: return null
+        val key = deriveCallSignalKey(callId, peerIdentityPubB64) ?: return@runCatching null
         val myPubB64 = localIdentityPubB64()
         val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
         val aad = "$callId:$kind".toByteArray(Charsets.UTF_8)

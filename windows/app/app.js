@@ -1144,6 +1144,9 @@
       window.SangamTestHooks = {
         state,
         maybeNotifyMessage: (m, env) => maybeNotifyIncoming(m, env),
+        maybeNotifyIncomingCall: (call, peerName, isVideo) => maybeNotifyIncomingCall(call, peerName, isVideo),
+        startCallRingtone: () => startCallRingtone(),
+        stopCallRingtone: () => stopCallRingtone(),
         sendSangamEnvelope: (p, e, g) => sendSangamEnvelope(p, e, g),
         renderSidebar: () => renderSidebar(),
         renderConversationStream: () => renderConversationStream()
@@ -2750,7 +2753,42 @@
       return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
     }
 
+    let callRingtoneTimer = null;
+    function startCallRingtone() {
+      stopCallRingtone();
+      try { playNotificationBeep(); } catch (e) {}
+      let ticks = 0;
+      callRingtoneTimer = setInterval(() => {
+        ticks++;
+        if (ticks > 14 || !state.activeCall || state.activeCall.status !== "ringing") {
+          stopCallRingtone();
+          return;
+        }
+        try { playNotificationBeep(); } catch (e) {}
+      }, 3000);
+    }
+    function stopCallRingtone() {
+      if (callRingtoneTimer) { clearInterval(callRingtoneTimer); callRingtoneTimer = null; }
+    }
+    function maybeNotifyIncomingCall(call, peerName, isVideo) {
+      if (!call || !call.caller) return false;
+      if (state.blockedUsers[call.caller]) return false;
+      if (state.mutedChats[call.caller]) return false;
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        try {
+          const n = new Notification(peerName || "Sangam Friend", {
+            body: isVideo ? "Incoming video call on Sangam" : "Incoming voice call on Sangam",
+            requireInteraction: true
+          });
+          n.onclick = () => { try { window.focus(); } catch (e) {} };
+          return true;
+        } catch (e) {}
+      }
+      return false;
+    }
+
     function stopCallTimersAndAudio() {
+      stopCallRingtone();
       if (callLoopTimer) { clearInterval(callLoopTimer); callLoopTimer = null; }
       if (callStatusTimer) { clearInterval(callStatusTimer); callStatusTimer = null; }
       if (callClockTimer) { clearInterval(callClockTimer); callClockTimer = null; }
@@ -3123,7 +3161,8 @@
       document.getElementById("callOverlayAvatar").textContent = (peer.display_name || "?").substring(0, 1).toUpperCase();
       document.getElementById("callOverlayStatus").textContent = isVideo ? "Incoming video call…" : "Incoming voice call…";
       document.getElementById("desktopVideoStage").classList.add("hidden");
-      playNotificationBeep();
+      maybeNotifyIncomingCall(ringing, peer.display_name || "Sangam Friend", isVideo);
+      if (!state.mutedChats[ringing.caller]) startCallRingtone();
       watchCallLifecycle(ringing, ringing.caller, isVideo);
     }
 
@@ -3469,6 +3508,15 @@
           state.inChatSearch = "";
           inpInChat.value = "";
           renderConversationStream();
+        });
+        document.addEventListener("keydown", (ev) => {
+          if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f" && state.activeChat) {
+            ev.preventDefault();
+            searchBar.classList.remove("hidden");
+            btnStageSearch.classList.add("active-accent");
+            inpInChat.focus();
+            inpInChat.select();
+          }
         });
       }
 
@@ -4086,7 +4134,9 @@
       document.getElementById("inpStagePhoto").addEventListener("change", async (e) => {
         const f = e.target.files?.[0];
         if (!f || !state.activeChat) return;
+        if (f.size > 25 * 1024 * 1024) { showToast("Photo exceeds 25 MB limit"); e.target.value = ""; return; }
         document.getElementById("stageAttachBar").classList.add("hidden");
+        showToast("Encrypting & uploading photo…");
         try {
           const bytes = new Uint8Array(await f.arrayBuffer());
           const { encrypted, keyB64, ivB64 } = await SangamCrypto.mediaEncrypt(bytes);
@@ -4122,7 +4172,9 @@
       document.getElementById("inpStageDoc").addEventListener("change", async (e) => {
         const f = e.target.files?.[0];
         if (!f || !state.activeChat) return;
+        if (f.size > 25 * 1024 * 1024) { showToast("Document exceeds 25 MB limit"); e.target.value = ""; return; }
         document.getElementById("stageAttachBar").classList.add("hidden");
+        showToast("Encrypting & uploading document…");
         try {
           const bytes = new Uint8Array(await f.arrayBuffer());
           const { encrypted, keyB64, ivB64 } = await SangamCrypto.mediaEncrypt(bytes);
