@@ -113,6 +113,7 @@ fun ChatsScreen(
     var settingsOpen by remember { mutableStateOf(false) }
     var legalOpen by remember { mutableStateOf(false) }
     var scanOpen by remember { mutableStateOf(false) }
+    var pendingDesktopPair by remember { mutableStateOf<DesktopQrRequest?>(null) }
     var scanResult by remember { mutableStateOf<String?>(null) }
     var hdPhotos by remember { mutableStateOf(Sangam.hdMedia()) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -358,24 +359,20 @@ fun ChatsScreen(
                     if (pastedCode.isNotBlank()) {
                         TextButton(onClick = {
                             val raw = pastedCode.trim()
-                            val dMatch = Regex("sangam://desktop\\?id=([A-Za-z0-9_\\-]+)(?:&k=([A-Za-z0-9_\\-]+))?").find(raw)
+                            val parsedDesktop = parseDesktopQrUri(raw)
                             val gMatch = Regex("sangam://group\\?id=([A-Za-z0-9\\-]+)").find(raw)
                             val uMatch = Regex("sangam://add\\?u=([A-Za-z0-9_]+)").find(raw)
                             when {
-                                dMatch != null -> {
-                                    val codeId = dMatch.groupValues[1]
-                                    val dKey = dMatch.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
+                                parsedDesktop != null -> {
                                     showDevices = false
-                                    kotlinx.coroutines.MainScope().launch(kotlinx.coroutines.Dispatchers.IO) {
-                                        val ok = Sangam.approveDesktopPairing(codeId, dKey)
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                            android.widget.Toast.makeText(
-                                                syncCtx,
-                                                if (ok) "Desktop login approved"
-                                                else "Could not approve desktop login — scan a fresh QR code",
-                                                android.widget.Toast.LENGTH_LONG
-                                            ).show()
-                                        }
+                                    if (parsedDesktop.isExpired()) {
+                                        android.widget.Toast.makeText(
+                                            syncCtx,
+                                            "This desktop QR code has expired — refresh it on Windows",
+                                            android.widget.Toast.LENGTH_LONG
+                                        ).show()
+                                    } else {
+                                        pendingDesktopPair = parsedDesktop
                                     }
                                 }
                                 gMatch != null -> {
@@ -538,6 +535,58 @@ fun ChatsScreen(
 
     if (legalOpen) LegalAndGrievanceDialog(onDismiss = { legalOpen = false })
 
+    pendingDesktopPair?.let { req ->
+        val pairCtx = LocalContext.current
+        val timeLabel = remember(req.codeId) {
+            java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+        }
+        AlertDialog(
+            onDismissRequest = { pendingDesktopPair = null },
+            title = { Text("Link a new device?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Windows - ${req.deviceName} - $timeLabel")
+                    Text(
+                        "Pairing code: ${req.pairingCode6}",
+                        fontWeight = FontWeight.Bold,
+                        color = SangamTeal
+                    )
+                    Text(
+                        "Confirm that this 6-digit code matches the code shown under the QR on Windows.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDesktopPair = null
+                    if (req.isExpired()) {
+                        android.widget.Toast.makeText(
+                            pairCtx,
+                            "This desktop QR code has expired — refresh it on Windows",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                        return@TextButton
+                    }
+                    kotlinx.coroutines.MainScope().launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val ok = Sangam.approveDesktopPairing(req.codeId, req.desktopKey)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            android.widget.Toast.makeText(
+                                pairCtx,
+                                if (ok) "Desktop login approved"
+                                else "Could not approve desktop login — scan a fresh QR code on Windows",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }) { Text("Link") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDesktopPair = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (scanOpen) {
         val scanCtx = LocalContext.current
         QrScannerScreen(
@@ -545,23 +594,19 @@ fun ChatsScreen(
             onScanned = { text ->
                 scanOpen = false
                 val raw = text.trim()
-                val dMatch = Regex("sangam://desktop\\?id=([A-Za-z0-9_\\-]+)(?:&k=([A-Za-z0-9_\\-]+))?").find(raw)
+                val parsedDesktop = parseDesktopQrUri(raw)
                 val gMatch = Regex("sangam://group\\?id=([A-Za-z0-9\\-]+)").find(raw)
                 val uMatch = Regex("sangam://add\\?u=([A-Za-z0-9_]+)").find(raw)
                 when {
-                    dMatch != null -> {
-                        val codeId = dMatch.groupValues[1]
-                        val dKey = dMatch.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
-                        kotlinx.coroutines.MainScope().launch(kotlinx.coroutines.Dispatchers.IO) {
-                            val ok = Sangam.approveDesktopPairing(codeId, dKey)
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                android.widget.Toast.makeText(
-                                    scanCtx,
-                                    if (ok) "Desktop login approved"
-                                    else "Could not approve desktop login — scan a fresh QR code on Windows",
-                                    android.widget.Toast.LENGTH_LONG
-                                ).show()
-                            }
+                    parsedDesktop != null -> {
+                        if (parsedDesktop.isExpired()) {
+                            android.widget.Toast.makeText(
+                                scanCtx,
+                                "This desktop QR code has expired — refresh it on Windows",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            pendingDesktopPair = parsedDesktop
                         }
                     }
                     gMatch != null -> {
@@ -1826,4 +1871,39 @@ fun CallHistoryDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
+}
+
+
+private data class DesktopQrRequest(
+    val codeId: String,
+    val desktopKey: String?,
+    val expiresAtSec: Long?,
+    val deviceName: String,
+    val pairingCode6: String
+) {
+    fun isExpired(nowSec: Long = System.currentTimeMillis() / 1000L): Boolean =
+        expiresAtSec != null && nowSec > expiresAtSec
+}
+
+private fun parseDesktopQrUri(raw: String): DesktopQrRequest? {
+    val clean = raw.trim()
+    if (!clean.startsWith("sangam://desktop?")) return null
+    val query = clean.substringAfter("sangam://desktop?", "")
+    val params = query.split("&").mapNotNull { part ->
+        val idx = part.indexOf('=')
+        if (idx <= 0) null else part.substring(0, idx) to android.net.Uri.decode(part.substring(idx + 1))
+    }.toMap()
+    val codeId = params["id"]?.takeIf { Regex("^[A-Za-z0-9_\\-]+$").matches(it) } ?: return null
+    val dKey = params["k"]?.takeIf { Regex("^[A-Za-z0-9_\\-]+$").matches(it) }
+    val exp = params["e"]?.toLongOrNull()
+    val devName = params["n"]?.takeIf { it.isNotBlank() }?.take(32) ?: "Sangam Desktop"
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+        .digest("$codeId:${dKey.orEmpty()}".toByteArray(Charsets.UTF_8))
+    val num = (((digest[0].toInt() and 0x7F) shl 24) or
+        ((digest[1].toInt() and 0xFF) shl 16) or
+        ((digest[2].toInt() and 0xFF) shl 8) or
+        (digest[3].toInt() and 0xFF)).toLong() and 0xFFFFFFFFL
+    val six = (num % 1_000_000L).toString().padStart(6, '0')
+    val formatted = six.substring(0, 3) + " " + six.substring(3)
+    return DesktopQrRequest(codeId, dKey, exp, devName, formatted)
 }

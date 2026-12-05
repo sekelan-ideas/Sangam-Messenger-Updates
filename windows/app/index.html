@@ -341,6 +341,15 @@
               </div>
             </div>
 
+            <div id="continueAsCard" class="hidden rounded-2xl p-4 glass-card mb-4 border border-[#3CB3D6]/40">
+              <div class="text-[11px] font-bold text-[#3CB3D6] uppercase tracking-wider mb-1">Saved Session</div>
+              <div id="continueAsSub" class="text-xs opacity-80 mb-3">Ready to resume on this Windows device.</div>
+              <div class="flex items-center gap-2">
+                <button id="btnContinueAs" type="button" class="flex-1 py-2 rounded-xl font-bold text-xs text-[#041E27] bg-[#3CB3D6] hover:opacity-95 transition">Continue</button>
+                <button id="btnUseAnotherAccount" type="button" class="px-3 py-2 rounded-xl text-xs font-semibold glass-card hover:border-[#3CB3D6]">Use another account</button>
+              </div>
+            </div>
+
             <div class="rounded-2xl p-4 glass-card mb-5">
               <div class="text-[11px] font-bold text-[#3CB3D6] uppercase tracking-wider mb-2">Log in quickly with your phone</div>
               <ol class="text-xs space-y-1.5 opacity-85 list-decimal pl-4">
@@ -372,7 +381,12 @@
             <div id="authErrorText" class="hidden text-xs text-red-400 font-semibold mt-2"></div>
             <div id="authInfoText" class="hidden text-xs text-[#3CB3D6] font-semibold mt-2"></div>
 
-            <button id="btnPrimaryAuth" type="button" class="mt-3.5 w-full py-2.5 rounded-xl font-bold text-xs text-[#041E27] bg-[#3CB3D6] hover:opacity-95 shadow-lg transition">
+            <label class="mt-2.5 flex items-center gap-2 text-xs opacity-80 select-none cursor-pointer">
+              <input id="chkStaySignedIn" type="checkbox" checked class="accent-[#3CB3D6] rounded">
+              <span>Stay signed in on this PC (stored in Windows DPAPI vault)</span>
+            </label>
+
+            <button id="btnPrimaryAuth" type="button" class="mt-3 w-full py-2.5 rounded-xl font-bold text-xs text-[#041E27] bg-[#3CB3D6] hover:opacity-95 shadow-lg transition">
               Log in to Sangam Desktop
             </button>
 
@@ -398,7 +412,11 @@
           <div class="p-3.5 bg-white rounded-2xl shadow-xl border-2 border-[#3CB3D6]/30 relative">
             <canvas id="desktopQrCanvas" width="210" height="210" class="block"></canvas>
           </div>
-          <div class="mt-3 flex items-center gap-2">
+          <div class="mt-2.5 flex flex-col items-center gap-1">
+            <div class="text-[11px] opacity-70">Pairing code: <span id="qrPairingCodeLabel" class="font-mono font-bold text-[#3CB3D6] tracking-widest">------</span></div>
+            <div id="qrCountdownLabel" class="text-[11px] font-mono opacity-65">Expires in 2:00</div>
+          </div>
+          <div class="mt-2 flex items-center gap-2">
             <span class="w-2 h-2 rounded-full bg-[#3CB3D6] animate-ping"></span>
             <span id="qrWaitLabel" class="text-xs font-medium text-[#3CB3D6]">Waiting for mobile QR scan…</span>
           </div>

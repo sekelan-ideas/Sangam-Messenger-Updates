@@ -19,6 +19,7 @@ let win = null;
 
 // ---------- key vault: Windows DPAPI via Electron safeStorage ----------
 function vaultPath() { return path.join(app.getPath('userData'), 'signal_vault.bin'); }
+function sessionVaultPath() { return path.join(app.getPath('userData'), 'session_vault.bin'); }
 
 // Node reports origin 'null' for custom schemes, so compare scheme + host explicitly.
 function isAppUrl(url) {
@@ -43,12 +44,35 @@ ipcMain.handle('vault:write', (event, data) => {
   return true;
 });
 
+ipcMain.handle('session:read', (event) => {
+  if (!isTrusted(event)) throw new Error('untrusted sender');
+  if (!safeStorage.isEncryptionAvailable() || !fs.existsSync(sessionVaultPath())) return null;
+  try { return JSON.parse(safeStorage.decryptString(fs.readFileSync(sessionVaultPath()))); }
+  catch { return null; }
+});
+
+ipcMain.handle('session:write', (event, data) => {
+  if (!isTrusted(event)) throw new Error('untrusted sender');
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows secure storage unavailable');
+  const tmp = sessionVaultPath() + '.tmp';
+  fs.mkdirSync(path.dirname(tmp), { recursive: true });
+  fs.writeFileSync(tmp, safeStorage.encryptString(JSON.stringify(data)));
+  fs.renameSync(tmp, sessionVaultPath());
+  return true;
+});
+
+ipcMain.handle('session:clear', (event) => {
+  if (!isTrusted(event)) throw new Error('untrusted sender');
+  try { if (fs.existsSync(sessionVaultPath())) fs.unlinkSync(sessionVaultPath()); } catch {}
+  return true;
+});
+
 // ---------- window ----------
 function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 980, minHeight: 620,
     title: 'Sangam', backgroundColor: '#0E1315', autoHideMenuBar: true, show: false,
-    icon: path.join(__dirname, 'build', 'icon.ico'),
+    icon: fs.existsSync(path.join(__dirname, 'build', 'icon.ico')) ? path.join(__dirname, 'build', 'icon.ico') : path.join(__dirname, 'build', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, sandbox: true, nodeIntegration: false,

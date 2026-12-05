@@ -1823,7 +1823,7 @@ private fun MessageBubble(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                "Earlier message (key updated)",
+                                "Sent before this device was linked",
                                 color = onBubbleSubtle,
                                 style = MaterialTheme.typography.labelMedium
                             )

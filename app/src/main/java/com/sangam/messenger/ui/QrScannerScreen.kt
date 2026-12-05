@@ -71,6 +71,15 @@ fun QrScannerScreen(
     }
     var error by remember { mutableStateOf<String?>(null) }
     var handled by remember { mutableStateOf(false) }
+    var pendingCandidate by remember { mutableStateOf<String?>(null) }
+    var stableFrames by remember { mutableStateOf(0) }
+    var lockedCode by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(lockedCode) {
+        val code = lockedCode ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(350L)
+        onScanned(code)
+    }
 
     val askCamera = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -125,9 +134,19 @@ fun QrScannerScreen(
                                         val text = codes
                                             .firstOrNull { it.format == Barcode.FORMAT_QR_CODE }
                                             ?.rawValue
-                                        if (text != null && !handled) {
-                                            handled = true
-                                            onScanned(text)
+                                            ?.trim()
+                                        if (!text.isNullOrEmpty() && !handled) {
+                                            if (text == pendingCandidate) {
+                                                stableFrames += 1
+                                            } else {
+                                                pendingCandidate = text
+                                                stableFrames = 1
+                                            }
+                                            // Require 3 consecutive matching frames so the camera locks cleanly on the full QR
+                                            if (stableFrames >= 3) {
+                                                handled = true
+                                                lockedCode = text
+                                            }
                                         }
                                     }
                                     .addOnFailureListener { e ->
@@ -150,13 +169,25 @@ fun QrScannerScreen(
                 }
             )
 
-            // A simple frame so the user knows where to aim.
+            // Sangam-themed viewfinder frame: turns green when full QR locks on
+            val frameColor = if (lockedCode != null) Color(0xFF5CAB72) else SangamTeal
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(230.dp)
-                    .border(2.dp, SangamTeal, RoundedCornerShape(18.dp))
-            )
+                    .size(240.dp)
+                    .border(2.5.dp, frameColor, RoundedCornerShape(20.dp)),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                if (lockedCode != null) {
+                    Text(
+                        "QR locked",
+                        color = Color(0xFF5CAB72),
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+                }
+            }
         } else {
             Column(
                 modifier = Modifier

@@ -508,26 +508,40 @@ class CryptoManager(private val context: Context) {
         "S:$myPubB64:${b64e(iv)}:${b64e(ct)}"
     }.getOrNull()
 
+    private fun normalizePub32(pubB64: String): ByteArray? = runCatching {
+        val raw = b64d(pubB64)
+        val u = if (raw.size == 33 && raw[0] == 0x05.toByte()) raw.copyOfRange(1, 33) else raw
+        if (u.size == 32) u else null
+    }.getOrNull()
+
     /**
      * Decrypt and verify an incoming WebRTC call_signals payload with AES-256-GCM + AAD "$callId:$kind".
-     * Strictly rejects anything not prefixed with "S:" or failing authentication (returns null to null).
+     * MUST derive the key strictly from the contact's trusted identity key (`expectedPeerIdentityPubB64`),
+     * and reject any payload whose sender key differs or fails GCM/AAD verification.
      */
-    fun decryptCallSignal(callId: String, kind: String, payload: String): Pair<String?, String?> {
-        if (!payload.startsWith("S:")) return null to null
+    fun decryptCallSignal(
+        callId: String,
+        kind: String,
+        payload: String,
+        expectedPeerIdentityPubB64: String
+    ): String? {
+        if (!payload.startsWith("S:") || expectedPeerIdentityPubB64.isBlank()) return null
         return runCatching {
             val parts = payload.substring(2).split(":")
-            if (parts.size != 3) return null to null
+            if (parts.size != 3) return@runCatching null
             val senderPub = parts[0]
+            val a = normalizePub32(senderPub) ?: return@runCatching null
+            val b = normalizePub32(expectedPeerIdentityPubB64) ?: return@runCatching null
+            if (!java.security.MessageDigest.isEqual(a, b)) return@runCatching null
             val iv = b64d(parts[1])
             val ct = b64d(parts[2])
-            val key = deriveCallSignalKey(callId, senderPub) ?: return null to null
+            val key = deriveCallSignalKey(callId, expectedPeerIdentityPubB64) ?: return@runCatching null
             val aad = "$callId:$kind".toByteArray(Charsets.UTF_8)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
             cipher.updateAAD(aad)
-            val pt = String(cipher.doFinal(ct), Charsets.UTF_8)
-            pt to senderPub
-        }.getOrDefault(null to null)
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrNull()
     }
 
     /** Derive a 256-bit E2EE call key using Curve25519 ECDH + HKDFv3 ("SangamCallE2EE:<callId>"). */

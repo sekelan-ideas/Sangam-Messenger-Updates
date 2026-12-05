@@ -215,20 +215,36 @@
       if (!canvas) return;
       const ctx = canvas.getContext("2d");
       const w = canvas.width;
-      ctx.imageSmoothingEnabled = false;
-      ctx.fillStyle = "#FFFFFF";
+      ctx.imageSmoothingEnabled = true;
+      // Soft-ice Sangam quiet-zone card with subtle teal accent border (high contrast for instant scanning)
+      ctx.fillStyle = "#F4FAFC";
       ctx.fillRect(0, 0, w, w);
+      ctx.strokeStyle = "rgba(60, 179, 214, 0.45)";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(1, 1, w - 2, w - 2);
       const grid = buildSangamQrV4(text);
       const n = grid.length;
       const quiet = 4;
       const total = n + quiet * 2;
       const cell = Math.floor(w / total);
       const offset = Math.floor((w - cell * total) / 2);
-      ctx.fillStyle = "#000000";
+      const drawRoundedCell = (x, y, s, rad) => {
+        if (typeof ctx.roundRect === "function") {
+          ctx.beginPath();
+          ctx.roundRect(x, y, s, s, rad);
+          ctx.fill();
+        } else {
+          ctx.fillRect(x, y, s, s);
+        }
+      };
       for (let r = 0; r < n; r++) {
         for (let c = 0; c < n; c++) {
           if (grid[r][c]) {
-            ctx.fillRect(offset + (c + quiet) * cell, offset + (r + quiet) * cell, cell, cell);
+            const isCorner = (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
+            ctx.fillStyle = isCorner ? "#1E84A4" : "#10242C";
+            const x = offset + (c + quiet) * cell;
+            const y = offset + (r + quiet) * cell;
+            drawRoundedCell(x, y, Math.max(1, cell * 0.94), Math.max(0.5, cell * 0.25));
           }
         }
       }
@@ -309,10 +325,73 @@
       await activateDesktopSession(data);
     }
 
-    async function activateDesktopSession(sessionData) {
+    async function readVaultSession() {
+      const v = (typeof window !== "undefined" && window.sangamVault) ? window.sangamVault : null;
+      if (v && typeof v.readSession === "function") {
+        try { return await v.readSession(); } catch (e) {}
+      }
+      return null;
+    }
+
+    async function writeVaultSession(sessionData) {
+      const v = (typeof window !== "undefined" && window.sangamVault) ? window.sangamVault : null;
+      if (v && typeof v.writeSession === "function") {
+        try { await v.writeSession(sessionData); return true; } catch (e) {}
+      }
+      return false;
+    }
+
+    async function clearVaultSession() {
+      const v = (typeof window !== "undefined" && window.sangamVault) ? window.sangamVault : null;
+      if (v && typeof v.clearSession === "function") {
+        try { await v.clearSession(); } catch (e) {}
+      }
+      safeDel("sangam_win_session");
+    }
+
+    async function signOutDesktop() {
+      state.session = null;
+      state.userId = null;
+      state.activeChat = null;
+      state.pendingSavedSession = null;
+      await clearVaultSession();
+      if (typeof SangamCrypto !== "undefined" && typeof SangamCrypto.clearMemoryCache === "function") {
+        SangamCrypto.clearMemoryCache();
+      }
+      try {
+        const keys = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith("sangam_win_") && k !== "sangam_win_theme") keys.push(k);
+        }
+        keys.forEach(k => safeDel(k));
+      } catch (e) {}
+      const contCard = document.getElementById("continueAsCard");
+      if (contCard) contCard.classList.add("hidden");
+      document.getElementById("screenWorkspace").classList.add("hidden");
+      document.getElementById("screenAuth").classList.remove("hidden");
+      if (typeof rotateDesktopQr === "function") rotateDesktopQr();
+    }
+
+    async function activateDesktopSession(sessionData, opts = {}) {
       state.session = sessionData;
       state.userId = sessionData.user?.id || null;
-      safeSet("sangam_win_session", JSON.stringify(sessionData));
+      if (!state.deviceLinkedAt) {
+        const savedAt = parseInt(safeGet("sangam_win_linked_at") || "0", 10);
+        state.deviceLinkedAt = savedAt > 0 ? savedAt : Date.now();
+        safeSet("sangam_win_linked_at", String(state.deviceLinkedAt));
+      }
+      // Never persist session in localStorage; use Windows DPAPI vault only if Stay signed in is checked
+      safeDel("sangam_win_session");
+      const chk = document.getElementById("chkStaySignedIn");
+      const persist = opts.persist !== undefined ? opts.persist : (chk ? chk.checked : true);
+      if (persist) {
+        await writeVaultSession(sessionData);
+      } else {
+        await clearVaultSession();
+      }
+      const contCard = document.getElementById("continueAsCard");
+      if (contCard) contCard.classList.add("hidden");
       document.getElementById("screenAuth").classList.add("hidden");
       document.getElementById("screenWorkspace").classList.remove("hidden");
       await refreshAllData();
@@ -636,23 +715,40 @@
         return "S:" + st.identity.pub + ":" + b64e(iv) + ":" + b64e(ct);
       }
 
+      function normalizePub32(pubB64) {
+        if (!pubB64 || typeof pubB64 !== "string") return null;
+        try {
+          const raw = b64d(pubB64);
+          const u = raw.length === 33 && raw[0] === 0x05 ? raw.subarray(1) : raw;
+          return u.length === 32 ? u : null;
+        } catch (e) { return null; }
+      }
+
       // Decrypt & verify a WebRTC call_signals payload with AAD = callId + ":" + kind.
-      // Strictly rejects plaintext or tampered payloads (returns null).
-      async function decryptCallSignal(callId, kind, payloadStr) {
+      // MUST derive key ONLY from the contact's trusted identity key (expectedPeerPubB64),
+      // and strictly reject any payload whose sender key differs or fails GCM/AAD verification.
+      async function decryptCallSignal(callId, kind, payloadStr, expectedPeerPubB64) {
         if (!payloadStr || typeof payloadStr !== "string" || !payloadStr.startsWith("S:")) return null;
+        if (!expectedPeerPubB64 || typeof expectedPeerPubB64 !== "string") return null;
         try {
           const parts = payloadStr.substring(2).split(":");
           if (parts.length !== 3) return null;
           const senderPubB64 = parts[0];
+          const a = normalizePub32(senderPubB64);
+          const b = normalizePub32(expectedPeerPubB64);
+          if (!a || !b) return null;
+          let diff = 0;
+          for (let i = 0; i < 32; i++) diff |= (a[i] ^ b[i]);
+          if (diff !== 0) return null;
           const iv = b64d(parts[1]);
           const ct = b64d(parts[2]);
-          const aesKey = await deriveCallSignalKey(callId, senderPubB64);
+          const aesKey = await deriveCallSignalKey(callId, expectedPeerPubB64);
           if (!aesKey) return null;
           const aad = new TextEncoder().encode(callId + ":" + kind);
           const pt = new Uint8Array(
             await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aad, tagLength: 128 }, aesKey, ct)
           );
-          return { plain: new TextDecoder().decode(pt), senderPub: senderPubB64 };
+          return { plain: new TextDecoder().decode(pt), senderPub: expectedPeerPubB64 };
         } catch (e) {
           return null;
         }
@@ -1087,6 +1183,7 @@
         deriveCallSignalKey,
         encryptCallSignal,
         decryptCallSignal,
+        clearMemoryCache: () => { memStore = null; },
         computeHalfFingerprint,
         computeSafetyNumber,
         ensureLocalSignalIdentity,
@@ -1147,6 +1244,13 @@
         maybeNotifyIncomingCall: (call, peerName, isVideo) => maybeNotifyIncomingCall(call, peerName, isVideo),
         startCallRingtone: () => startCallRingtone(),
         stopCallRingtone: () => stopCallRingtone(),
+        rotateDesktopQr: () => rotateDesktopQr(),
+        computePairingCode6: (c, k) => computePairingCode6(c, k),
+        pollDesktopQrPairing: () => pollDesktopQrPairing(),
+        setQrExpiresAt: (ts) => { qrExpiresAt = ts; },
+        getQrExpiresAt: () => qrExpiresAt,
+        signOutDesktop: () => signOutDesktop(),
+        activateDesktopSession: (s, o) => activateDesktopSession(s, o),
         sendSangamEnvelope: (p, e, g) => sendSangamEnvelope(p, e, g),
         renderSidebar: () => renderSidebar(),
         renderConversationStream: () => renderConversationStream()
@@ -1322,6 +1426,7 @@
 
       if (signedIn) {
         showToast("💻 Linked & signed in via Sangam Mobile QR!");
+        if (typeof rotateDesktopQr === "function") rotateDesktopQr();
         if (codeUsed) {
           try {
             await fetch(SUPABASE_URL + "/storage/v1/object/avatars/pair_" + encodeURIComponent(codeUsed) + ".bin", {
@@ -1334,9 +1439,61 @@
       return signedIn;
     }
 
+    const QR_TTL_MS = 120000;
+    let qrExpiresAt = Date.now() + QR_TTL_MS;
+
+    async function computePairingCode6(codeId, desktopKey) {
+      const data = new TextEncoder().encode(String(codeId || "") + ":" + String(desktopKey || ""));
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+      const num = (((hash[0] & 0x7f) << 24) | (hash[1] << 16) | (hash[2] << 8) | hash[3]) >>> 0;
+      const six = String(num % 1000000).padStart(6, "0");
+      return six.slice(0, 3) + " " + six.slice(3);
+    }
+
+    function buildDesktopQrUri(codeId, desktopKey, expSec) {
+      return "sangam://desktop?id=" + codeId + "&k=" + desktopKey + "&e=" + expSec + "&n=Windows";
+    }
+
+    function rotateDesktopQr() {
+      state.desktopCode = "dsk_" + Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
+      state.desktopKey = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("");
+      qrExpiresAt = Date.now() + QR_TTL_MS;
+      const expSec = Math.floor(qrExpiresAt / 1000);
+      const uri = buildDesktopQrUri(state.desktopCode, state.desktopKey, expSec);
+      drawQr(document.getElementById("desktopQrCanvas"), uri);
+      computePairingCode6(state.desktopCode, state.desktopKey).then(code6 => {
+        const el = document.getElementById("qrPairingCodeLabel");
+        if (el) el.textContent = code6;
+      }).catch(() => {});
+      updateQrCountdownUi();
+      return { code: state.desktopCode, key: state.desktopKey, expiresAt: qrExpiresAt, uri };
+    }
+
+    function updateQrCountdownUi() {
+      const authEl = document.getElementById("screenAuth");
+      const authVisible = authEl && !authEl.classList.contains("hidden");
+      if (!authVisible || state.session) return;
+      const remMs = qrExpiresAt - Date.now();
+      if (remMs <= 0) {
+        rotateDesktopQr();
+        return;
+      }
+      const sec = Math.ceil(remMs / 1000);
+      const mm = Math.floor(sec / 60);
+      const ss = String(sec % 60).padStart(2, "0");
+      const lbl = document.getElementById("qrCountdownLabel");
+      if (lbl) lbl.textContent = "Expires in " + mm + ":" + ss;
+    }
+
     let qrPollBusy = false;
     async function pollDesktopQrPairing() {
-      if (state.session || !state.desktopCode || qrPollBusy) return;
+      const authEl = document.getElementById("screenAuth");
+      const authVisible = authEl && !authEl.classList.contains("hidden");
+      if (!authVisible || state.session || !state.desktopCode || qrPollBusy) return;
+      if (Date.now() >= qrExpiresAt) {
+        rotateDesktopQr();
+        return;
+      }
       if (!state.desktopKey || state.desktopKey.length < 16) {
         showToast("Update the Sangam phone app");
         return;
@@ -1765,7 +1922,7 @@
     }
 
     function previewText(env) {
-      if (!env) return "Message could not be decrypted";
+      if (!env) return "Sent before this device was linked";
       if (env.once) {
         return env.t === "v" ? "1️⃣ View-once video" : "1️⃣ View-once photo";
       }
@@ -2232,7 +2389,9 @@
         }
         const isUndecryptable = !env;
         if (state.inChatSearch && !(env ? previewText(env) : "").toLowerCase().includes(state.inChatSearch.toLowerCase())) return;
-        const body = env ? previewText(env) : "Message could not be decrypted";
+        const msgTs = m.created_at ? new Date(m.created_at).getTime() : 0;
+        const linkedAt = state.deviceLinkedAt || parseInt(safeGet("sangam_win_linked_at") || "0", 10) || Date.now();
+        const body = env ? previewText(env) : ((msgTs > 0 && msgTs < linkedAt) ? "Sent before this device was linked" : "Message could not be decrypted");
         const b = document.createElement("div");
         b.className = `msg-wrap ${mine ? "mine" : "peer"}`;
         const senderName = cur.isGroup && !mine ? (state.profiles[m.sender_id]?.display_name || "Member") : null;
@@ -2979,7 +3138,13 @@
 
       async function handleRemoteSignal(sig) {
         if (!callPeerConn || !sig || !sig.payload) return;
-        const dec = await SangamCrypto.decryptCallSignal(call.id, sig.kind, sig.payload);
+        if (!callPeerIdentityPub) {
+          showToast("Call security verification failed");
+          document.getElementById("callOverlayStatus").textContent = "Call security verification failed";
+          stopCallTimersAndAudio();
+          return;
+        }
+        const dec = await SangamCrypto.decryptCallSignal(call.id, sig.kind, sig.payload, callPeerIdentityPub);
         if (!dec || !dec.plain) {
           showToast("Call security verification failed");
           document.getElementById("callOverlayStatus").textContent = "Call security verification failed";
@@ -2987,7 +3152,6 @@
           return;
         }
         receivedValidSignal = true;
-        if (dec.senderPub) callPeerIdentityPub = dec.senderPub;
         try {
           const obj = JSON.parse(dec.plain);
           if (sig.kind === "offer") {
@@ -3214,7 +3378,8 @@
     }
 
     window.addEventListener("DOMContentLoaded", () => {
-      drawQr(document.getElementById("desktopQrCanvas"), "sangam://desktop?id=" + state.desktopCode + "&k=" + state.desktopKey);
+      rotateDesktopQr();
+      setInterval(updateQrCountdownUi, 1000);
       // Lightweight native WebSocket client for Supabase Realtime (Phoenix Channels)
       let rtSocket = null;
       let rtConnected = false;
@@ -3322,9 +3487,7 @@
       applyTheme(state.dark);
 
       document.getElementById("btnNewQrCode").addEventListener("click", () => {
-        state.desktopCode = "dsk_" + Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
-        state.desktopKey = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("");
-        drawQr(document.getElementById("desktopQrCanvas"), "sangam://desktop?id=" + state.desktopCode + "&k=" + state.desktopKey);
+        rotateDesktopQr();
         showToast("Generated fresh Desktop Login QR code");
       });
 
@@ -3939,21 +4102,13 @@
               });
               if (!r.ok) throw new Error("Delete account failed");
               closeModal();
-              state.session = null;
-              state.userId = null;
-              safeDel("sangam_win_session");
-              document.getElementById("screenWorkspace").classList.add("hidden");
-              document.getElementById("screenAuth").classList.remove("hidden");
+              await signOutDesktop();
               showToast("Account deleted permanently.");
             } catch (err) { showToast(err.message || "Could not delete account"); }
           });
-          b.querySelector("#btnSignOutDesktop").addEventListener("click", () => {
+          b.querySelector("#btnSignOutDesktop").addEventListener("click", async () => {
             closeModal();
-            state.session = null;
-            state.userId = null;
-            safeDel("sangam_win_session");
-            document.getElementById("screenWorkspace").classList.add("hidden");
-            document.getElementById("screenAuth").classList.remove("hidden");
+            await signOutDesktop();
           });
         });
       });
@@ -4211,11 +4366,84 @@
       });
       document.getElementById("btnDesktopModalClose").addEventListener("click", closeModal);
 
-      const savedSession = safeGet("sangam_win_session");
-      if (savedSession) {
+      // Wire "Continue as <name>" and "Use another account" buttons
+      document.getElementById("btnContinueAs")?.addEventListener("click", async () => {
+        if (state.pendingSavedSession) {
+          const s = state.pendingSavedSession;
+          state.pendingSavedSession = null;
+          await activateDesktopSession(s, { persist: true });
+        }
+      });
+      document.getElementById("btnUseAnotherAccount")?.addEventListener("click", async () => {
+        state.pendingSavedSession = null;
+        await clearVaultSession();
+        document.getElementById("continueAsCard")?.classList.add("hidden");
+      });
+
+      // Migrate any legacy localStorage sangam_win_session into DPAPI vault and delete from localStorage;
+      // then show "Continue as <name>" card if a verified session exists.
+      (async () => {
+        let parsed = null;
+        const legacyRaw = safeGet("sangam_win_session");
+        if (legacyRaw) {
+          try {
+            const lp = JSON.parse(legacyRaw);
+            if (lp && lp.access_token) {
+              await writeVaultSession(lp);
+              parsed = lp;
+            }
+          } catch (e) {}
+          safeDel("sangam_win_session");
+        }
+        if (!parsed) {
+          parsed = await readVaultSession();
+        }
+        if (!parsed || !parsed.access_token) return;
         try {
-          const parsed = JSON.parse(savedSession);
-          if (parsed && parsed.access_token) activateDesktopSession(parsed);
-        } catch (e) {}
-      }
+          const verifyUser = async (tok) => {
+            const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+            const t = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
+            try {
+              const r = await fetch(SUPABASE_URL + "/auth/v1/user", {
+                headers: { "apikey": SUPABASE_KEY, "Authorization": "Bearer " + tok },
+                signal: ctrl ? ctrl.signal : undefined
+              });
+              if (!r.ok) return null;
+              const u = await r.json();
+              return (u && u.id) ? u : null;
+            } finally {
+              if (t) clearTimeout(t);
+            }
+          };
+          let user = await verifyUser(parsed.access_token);
+          if (!user && parsed.refresh_token) {
+            const rr = await fetch(SUPABASE_URL + "/auth/v1/token?grant_type=refresh_token", {
+              method: "POST",
+              headers: { "apikey": SUPABASE_KEY, "Content-Type": "application/json" },
+              body: JSON.stringify({ refresh_token: parsed.refresh_token })
+            });
+            if (rr.ok) {
+              const refreshed = await rr.json();
+              if (refreshed && refreshed.access_token) {
+                parsed = refreshed;
+                user = await verifyUser(parsed.access_token);
+              }
+            }
+          }
+          if (user && user.id) {
+            parsed.user = user;
+            await writeVaultSession(parsed);
+            state.pendingSavedSession = parsed;
+            const labelName = user.user_metadata?.display_name || user.user_metadata?.username || user.email || "Sangam User";
+            const btnCont = document.getElementById("btnContinueAs");
+            const card = document.getElementById("continueAsCard");
+            if (btnCont) btnCont.textContent = "Continue as " + labelName;
+            if (card) card.classList.remove("hidden");
+          } else {
+            await clearVaultSession();
+          }
+        } catch (e) {
+          await clearVaultSession();
+        }
+      })();
     });

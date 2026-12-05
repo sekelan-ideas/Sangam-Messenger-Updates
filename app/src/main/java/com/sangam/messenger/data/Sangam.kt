@@ -838,16 +838,18 @@ object Sangam {
             }
             limit(40)
         }.decodeList<CallSignalRow>().sortedBy { it.id }
+        val trustedPeerPub = callPeerPubCache[callId] ?: resolveCallPeerPub(callId)
         val out = mutableListOf<CallSignalRow>()
         var authFailed = false
         for (r in rawRows) {
-            val (dec, senderPub) = cm.decryptCallSignal(callId, r.kind, r.payload)
-            if (dec == null) {
+            if (trustedPeerPub.isNullOrBlank()) {
                 authFailed = true
                 continue
             }
-            if (!senderPub.isNullOrBlank()) {
-                callPeerPubCache[callId] = senderPub
+            val dec = cm.decryptCallSignal(callId, r.kind, r.payload, trustedPeerPub)
+            if (dec == null) {
+                authFailed = true
+                continue
             }
             out.add(r.copy(payload = dec))
         }

@@ -122,7 +122,7 @@ BEGIN
         PERFORM cron.schedule(
             'sangam_cleanup_abandoned_call_signals',
             '0 * * * *',
-            $$DELETE FROM public.call_signals WHERE created_at < now() - interval '1 hour';$$
+            $job$DELETE FROM public.call_signals WHERE created_at < now() - interval '1 hour';$job$
         );
     END IF;
 EXCEPTION WHEN OTHERS THEN

@@ -17,13 +17,13 @@ module.exports = {
   productName: 'Sangam',
   copyright: 'Copyright (c) Sangam',
   directories: { output: 'dist', buildResources: 'build' },
-  files: ['main.js', 'preload.js', 'package.json', 'app/**/*', 'build/icon.ico'],
+  files: ['main.js', 'preload.js', 'package.json', 'app/**/*', 'build/icon.ico', 'build/icon.png'],
   asar: true,
   win: { target: ['nsis'], icon: 'build/icon.ico', artifactName: 'Sangam-${version}-${arch}.${ext}' },
   nsis: {
     oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true,
     createDesktopShortcut: true, createStartMenuShortcut: true, shortcutName: 'Sangam',
-    artifactName: 'SangamSetup-${version}.${ext}', deleteAppDataOnUninstall: false
+    artifactName: 'SangamSetup-${version}.${ext}', deleteAppDataOnUninstall: true
   },
   appx: {
     identityName, publisher, publisherDisplayName,
