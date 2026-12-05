@@ -1895,7 +1895,12 @@ private fun parseDesktopQrUri(raw: String): DesktopQrRequest? {
     }.toMap()
     val codeId = params["id"]?.takeIf { Regex("^[A-Za-z0-9_\\-]+$").matches(it) } ?: return null
     val dKey = params["k"]?.takeIf { Regex("^[A-Za-z0-9_\\-]+$").matches(it) }
-    val exp = params["e"]?.toLongOrNull()
+    val rawExp = params["e"]?.trim()
+    val exp = when {
+        rawExp.isNullOrEmpty() -> null
+        rawExp.all { it.isDigit() } && rawExp.length >= 9 -> rawExp.toLongOrNull()
+        else -> rawExp.toLongOrNull(36)
+    }
     val devName = params["n"]?.takeIf { it.isNotBlank() }?.take(32) ?: "Sangam Desktop"
     val digest = java.security.MessageDigest.getInstance("SHA-256")
         .digest("$codeId:${dKey.orEmpty()}".toByteArray(Charsets.UTF_8))

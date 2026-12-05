@@ -19,6 +19,7 @@ module.exports = {
   directories: { output: 'dist', buildResources: 'build' },
   files: ['main.js', 'preload.js', 'package.json', 'app/**/*', 'build/icon.ico', 'build/icon.png'],
   asar: true,
+  asarUnpack: ['build/**'],
   win: { target: ['nsis'], icon: 'build/icon.ico', artifactName: 'Sangam-${version}-${arch}.${ext}' },
   nsis: {
     oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true,

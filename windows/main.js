@@ -1,6 +1,6 @@
 'use strict';
 // Sangam for Windows - app shell. Hosts the Sangam client UI in a locked-down window.
-const { app, BrowserWindow, Menu, ipcMain, protocol, session, shell, safeStorage, net } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, protocol, session, shell, safeStorage, net, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -68,18 +68,34 @@ ipcMain.handle('session:clear', (event) => {
 });
 
 // ---------- window ----------
+function resolveAppIcon() {
+  const baseDir = __dirname.includes('app.asar')
+    ? __dirname.replace('app.asar', 'app.asar.unpacked')
+    : __dirname;
+  for (const name of ['icon.ico', 'icon.png']) {
+    const p = path.join(baseDir, 'build', name);
+    if (fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (img && !img.isEmpty()) return img;
+    }
+  }
+  return undefined;
+}
+
 function createWindow() {
+  const appIcon = resolveAppIcon();
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 980, minHeight: 620,
     title: 'Sangam', backgroundColor: '#0E1315', autoHideMenuBar: true, show: false,
-    icon: fs.existsSync(path.join(__dirname, 'build', 'icon.ico')) ? path.join(__dirname, 'build', 'icon.ico') : path.join(__dirname, 'build', 'icon.png'),
+    icon: appIcon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
       webSecurity: true, devTools: !app.isPackaged, spellcheck: true
     }
   });
-  win.once('ready-to-show', () => win.show());
+  if (appIcon && typeof win.setIcon === 'function') win.setIcon(appIcon);
+  win.once('ready-to-show', () => { if (appIcon && typeof win.setIcon === 'function') win.setIcon(appIcon); win.show(); });
   win.loadURL(`${ORIGIN}/index.html`);
 
   // Never navigate away from the app; open web links in the user's browser.

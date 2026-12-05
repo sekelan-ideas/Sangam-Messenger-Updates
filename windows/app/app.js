@@ -244,7 +244,7 @@
             ctx.fillStyle = isCorner ? "#1E84A4" : "#10242C";
             const x = offset + (c + quiet) * cell;
             const y = offset + (r + quiet) * cell;
-            drawRoundedCell(x, y, Math.max(1, cell * 0.94), Math.max(0.5, cell * 0.25));
+            drawRoundedCell(x, y, cell, isCorner ? 0 : Math.max(0.5, cell * 0.18));
           }
         }
       }
@@ -368,6 +368,7 @@
       } catch (e) {}
       const contCard = document.getElementById("continueAsCard");
       if (contCard) contCard.classList.add("hidden");
+      document.getElementById("topSearchWrap")?.classList.add("hidden");
       document.getElementById("screenWorkspace").classList.add("hidden");
       document.getElementById("screenAuth").classList.remove("hidden");
       if (typeof rotateDesktopQr === "function") rotateDesktopQr();
@@ -392,6 +393,7 @@
       }
       const contCard = document.getElementById("continueAsCard");
       if (contCard) contCard.classList.add("hidden");
+      document.getElementById("topSearchWrap")?.classList.remove("hidden");
       document.getElementById("screenAuth").classList.add("hidden");
       document.getElementById("screenWorkspace").classList.remove("hidden");
       await refreshAllData();
@@ -1451,7 +1453,8 @@
     }
 
     function buildDesktopQrUri(codeId, desktopKey, expSec) {
-      return "sangam://desktop?id=" + codeId + "&k=" + desktopKey + "&e=" + expSec + "&n=Windows";
+      // QR Version 4-L holds max 78 bytes: 20 + 20 + 3 + 24 + 3 + 6 (base36 expSec) = 76 bytes!
+      return "sangam://desktop?id=" + codeId + "&k=" + desktopKey + "&e=" + Number(expSec).toString(36);
     }
 
     function rotateDesktopQr() {

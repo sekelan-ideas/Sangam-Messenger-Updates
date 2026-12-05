@@ -62,6 +62,7 @@ function makeSandbox() {
       width: 210,
       height: 210,
       style: {},
+      dataset: {},
       innerHTML: "",
       textContent: "",
       value: ""
@@ -146,7 +147,12 @@ function makeSandbox() {
 
   // [3/8] QR 2-minute expiry, auto-rotation, 6-digit code & polling stops when login hidden
   const q1 = hooks.rotateDesktopQr();
-  assert(q1.uri.includes("&e=") && q1.uri.includes("&n=Windows"), "QR URI must include expiry & device name");
+  assert(q1.uri.includes("&e="), "QR URI must include expiry");
+  assert(Buffer.byteLength(q1.uri, "utf8") <= 78, `QR URI exceeds QRv4 78-byte limit (${Buffer.byteLength(q1.uri, "utf8")} bytes): ${q1.uri}`);
+  const expParam = new URLSearchParams(q1.uri.split("?")[1]).get("e");
+  const parsedExpSec = parseInt(expParam, 36);
+  const nowSec = Math.floor(Date.now() / 1000);
+  assert(parsedExpSec > nowSec + 60 && parsedExpSec <= nowSec + 130, `Decoded base36 expiry out of 2-min window: ${parsedExpSec}`);
   const c1 = await hooks.computePairingCode6(q1.code, q1.key);
   assert(/^\d{3} \d{3}$/.test(c1), `Invalid 6-digit pairing code: ${c1}`);
   // Force expiry and poll -> must rotate to a new code and NOT fetch expired blob
